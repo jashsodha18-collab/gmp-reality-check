@@ -8,6 +8,7 @@ import streamlit as st
 from gmp_check.analysis import accuracy_summary, breakdown_by
 from gmp_check.ui._shared import (
     dataframe_to_rows,
+    demo_banner,
     fmt_pp,
     load_dataframe,
     page_header,
@@ -21,6 +22,7 @@ page_header(
 )
 
 df = load_dataframe()
+demo_banner(df)
 hist = df[df["listing_open"].notna()].copy()
 if hist.empty:
     st.warning("No past IPOs with listing data yet.")

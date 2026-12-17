@@ -5,6 +5,7 @@ import streamlit as st
 
 from gmp_check.analysis import implied_gain_pct
 from gmp_check.ui._shared import (
+    demo_banner,
     fmt_pct,
     load_dataframe,
     page_header,
@@ -17,6 +18,7 @@ page_header(
     "Manual mode",
     "Type in issue price, GMP and subscription. Company name is just a label.",
 )
+demo_banner(load_dataframe())
 
 with st.form("manual"):
     c1, c2 = st.columns([2, 1])

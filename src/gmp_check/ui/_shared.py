@@ -18,7 +18,7 @@ from ..analysis import (
     issue_size_bucket,
     subscription_bucket,
 )
-from ..db import get_engine, get_session_factory
+from ..db import get_engine, get_session_factory, init_db
 from ..models import IPO
 
 DISCLAIMER = (
@@ -29,6 +29,23 @@ DISCLAIMER = (
 
 def disclaimer() -> None:
     st.caption(DISCLAIMER)
+
+
+def is_demo_data(df: pd.DataFrame) -> bool:
+    """True when every GMP snapshot in the DB came from the seed generator."""
+    if df.empty:
+        return True
+    sources = df["gmp_source"].dropna().astype(str)
+    return len(sources) == 0 or all(s.startswith("seed:") for s in sources)
+
+
+def demo_banner(df: pd.DataFrame) -> None:
+    if is_demo_data(df):
+        st.warning(
+            "**Demo mode — fake data only.** This instance is running on seed "
+            "data and does not reflect any real IPO. Import a CSV or wire up a "
+            "live source to see real numbers."
+        )
 
 
 def page_header(title: str, subtitle: str | None = None) -> None:
@@ -82,7 +99,18 @@ def fmt_hours_since(dt: Any) -> str:
 
 @st.cache_resource
 def _engine():
-    return get_engine()
+    engine = get_engine()
+    init_db(engine)
+    # Demo-mode convenience: if the DB is empty (e.g. first boot on Streamlit
+    # Cloud), load the fake seed so the UI has something to show. Idempotent
+    # after that: the no-rows check only fires once per container restart.
+    from ..seed import seed_db
+
+    SF = get_session_factory(engine)
+    with SF() as session:
+        if session.query(IPO).count() == 0:
+            seed_db(session)
+    return engine
 
 
 @st.cache_data(ttl=60, show_spinner=False)

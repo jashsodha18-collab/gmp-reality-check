@@ -8,6 +8,7 @@ import streamlit as st
 
 from gmp_check.ui._shared import (
     dataframe_to_rows,
+    demo_banner,
     fmt_hours_since,
     fmt_pct,
     fmt_rupees,
@@ -27,6 +28,7 @@ df = load_dataframe()
 if df.empty:
     st.warning("No IPOs in the database. Run `python -m gmp_check.seed` to load fake data.")
     st.stop()
+demo_banner(df)
 
 today = pd.Timestamp(date.today())
 listing_date = pd.to_datetime(df["listing_date"])
