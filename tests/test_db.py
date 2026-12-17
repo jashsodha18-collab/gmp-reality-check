@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from gmp_check.db import get_engine, get_session_factory, init_db
+from gmp_check.models import GMPSnapshot, IPO, Listing, Subscription
+from gmp_check.seed import generate_rows, seed_db
+
+
+@pytest.fixture
+def session(tmp_path):
+    engine = get_engine(tmp_path / "test.db")
+    init_db(engine)
+    SessionFactory = get_session_factory(engine)
+    with SessionFactory() as s:
+        yield s
+
+
+def test_tables_created(session):
+    assert session.query(IPO).count() == 0
+    assert session.query(GMPSnapshot).count() == 0
+    assert session.query(Subscription).count() == 0
+    assert session.query(Listing).count() == 0
+
+
+def test_insert_ipo(session):
+    ipo = IPO(
+        name="Foo Ltd",
+        segment="Mainboard",
+        exchange="BSE",
+        issue_price=100.0,
+        listing_date=date(2026, 1, 1),
+    )
+    session.add(ipo)
+    session.commit()
+    assert ipo.id is not None
+
+
+def test_segment_check_constraint(session):
+    session.add(IPO(name="Bad", segment="OTHER", exchange="BSE", issue_price=100))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_unique_name_listing(session):
+    a = IPO(name="A", segment="Mainboard", exchange="BSE", issue_price=100, listing_date=date(2026, 1, 1))
+    b = IPO(name="A", segment="Mainboard", exchange="BSE", issue_price=100, listing_date=date(2026, 1, 1))
+    session.add_all([a, b])
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_seed_counts(session):
+    rows = generate_rows(n_mainboard=5, n_sme=3, seed=1)
+    count = seed_db(session, rows)
+    assert count == 8
+    assert session.query(IPO).count() == 8
+    assert session.query(GMPSnapshot).count() == 8
+    assert session.query(Subscription).count() == 8
+    assert session.query(Listing).count() == 8
+
+
+def test_seed_deterministic():
+    rows1 = generate_rows(n_mainboard=5, n_sme=3, seed=42)
+    rows2 = generate_rows(n_mainboard=5, n_sme=3, seed=42)
+    assert rows1 == rows2
+
+
+def test_seed_segments_present():
+    rows = generate_rows(n_mainboard=10, n_sme=5, seed=7)
+    segments = {r.segment for r in rows}
+    assert segments == {"Mainboard", "SME"}
