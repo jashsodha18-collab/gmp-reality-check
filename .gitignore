@@ -8,6 +8,7 @@ env/
 data/gmp.db
 data/gmp.db-journal
 data/snapshots/
+data/logs/
 
 .pytest_cache/
 .ruff_cache/
