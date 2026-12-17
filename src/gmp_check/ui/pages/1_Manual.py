@@ -12,26 +12,24 @@ from gmp_check.ui._shared import (
     render_reality_section,
 )
 
-st.set_page_config(page_title="Manual — GMP Reality Check", layout="wide")
+st.set_page_config(page_title="Manual · GMP Reality Check", layout="wide")
 
 page_header(
     "Manual mode",
-    "Type in issue price, GMP and subscription. Company name is just a label.",
+    "Type in issue price, GMP and (if known) subscription. Company name is just a label.",
 )
-demo_banner(load_dataframe())
+df = load_dataframe()
+demo_banner(df)
+
+# Outside the form: widgets inside a form don't rerun the page, so the GMP fields
+# below could not switch between single and range until submit.
+gmp_mode = st.radio("GMP input", ["Single value", "Range (low to high)"], horizontal=True)
 
 with st.form("manual"):
-    c1, c2 = st.columns([2, 1])
-    name = c1.text_input("Company name (optional label)", value="")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    name = c1.text_input("Company name (optional label)")
     segment = c2.radio("Segment", ["Mainboard", "SME"], horizontal=True)
-
-    p1, p2 = st.columns(2)
-    issue_price = p1.number_input(
-        "Issue price (₹)", min_value=1.0, value=200.0, step=1.0
-    )
-    gmp_mode = p2.radio(
-        "GMP input", ["Single value", "Range (low–high)"], horizontal=True
-    )
+    issue_price = c3.number_input("Issue price (₹)", min_value=1.0, value=200.0, step=1.0)
 
     if gmp_mode == "Single value":
         gmp_value = st.number_input("GMP (₹)", value=40.0, step=1.0)
@@ -40,51 +38,49 @@ with st.form("manual"):
         g1, g2 = st.columns(2)
         gmp_low = g1.number_input("GMP low (₹)", value=30.0, step=1.0)
         gmp_high = g2.number_input("GMP high (₹)", value=50.0, step=1.0)
-        gmp_value = (gmp_low + gmp_high) / 2
+        gmp_value = None
 
-    st.markdown("**Subscription** (total is required for comparable matching)")
-    s1, s2, s3, s4 = st.columns(4)
-    total_subs = s1.number_input("Total (x)", min_value=0.0, value=10.0, step=0.5)
-    qib = s2.number_input("QIB (x)", min_value=0.0, value=0.0, step=0.5)
-    nii = s3.number_input("NII (x)", min_value=0.0, value=0.0, step=0.5)
-    retail = s4.number_input("Retail (x)", min_value=0.0, value=0.0, step=0.5)
-
+    total_subs = st.number_input(
+        "Total subscription (x), optional",
+        min_value=0.0,
+        value=None,
+        step=0.5,
+        placeholder="Unknown",
+    )
+    st.caption(
+        "Leave subscription blank to match on GMP alone. Past IPOs are matched on their "
+        "final subscription, so a figure taken while bidding is still open will understate it."
+    )
     submitted = st.form_submit_button("Analyze")
 
 if not submitted:
-    st.info("Fill the fields and press Analyze.")
+    st.info("Fill in the fields and press Analyze.")
     st.stop()
 
+if gmp_low is not None and gmp_high is not None:
+    if gmp_low > gmp_high:
+        st.error("GMP low is above GMP high.")
+        st.stop()
+    gmp_value = (gmp_low + gmp_high) / 2
+
 implied = implied_gain_pct(gmp_value, issue_price)
-implied_low = (
-    implied_gain_pct(gmp_low, issue_price) if gmp_low is not None else None
-)
-implied_high = (
-    implied_gain_pct(gmp_high, issue_price) if gmp_high is not None else None
-)
 
 st.divider()
-header = name.strip() or "This IPO"
-st.subheader(header)
-
-if implied_low is not None:
+st.subheader(name.strip() or "This IPO")
+if gmp_low is not None:
     c1, c2 = st.columns(2)
     c1.metric("Implied gain (midpoint)", fmt_pct(implied))
     c2.metric(
-        "Implied range", f"{fmt_pct(implied_low)} to {fmt_pct(implied_high)}"
+        "Implied range",
+        f"{fmt_pct(implied_gain_pct(gmp_low, issue_price))} to "
+        f"{fmt_pct(implied_gain_pct(gmp_high, issue_price))}",
     )
 else:
-    st.metric("Implied gain (GMP)", fmt_pct(implied))
-
-df = load_dataframe()
-past_df = df[df["listing_open"].notna()]
-if past_df.empty:
-    st.warning("No past IPOs with listing data — comparables unavailable.")
-    st.stop()
+    st.metric("Implied gain", fmt_pct(implied))
 
 render_reality_section(
-    implied=float(implied),
-    total_subs_x=float(total_subs),
+    implied=implied,
+    total_subs_x=total_subs,
     segment=segment,
-    past_df=past_df,
+    universe_df=df,
 )

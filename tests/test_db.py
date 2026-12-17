@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from gmp_check.analysis import LISTING_CUTOFF
 from gmp_check.db import get_engine, get_session_factory, init_db
 from gmp_check.models import GMPSnapshot, IPO, Listing, Subscription
 from gmp_check.seed import generate_rows, seed_db
@@ -76,6 +77,15 @@ def test_seed_deterministic():
     rows1 = generate_rows(n_mainboard=5, n_sme=3, seed=42)
     rows2 = generate_rows(n_mainboard=5, n_sme=3, seed=42)
     assert rows1 == rows2
+
+
+def test_seed_snapshots_respect_time():
+    as_of = date(2026, 12, 1)
+    for r in generate_rows(seed=3, as_of=as_of):
+        # Never captured after the listing-day cutoff (no look-ahead) or in the future.
+        assert r.gmp_captured_at < datetime.combine(r.listing_date, LISTING_CUTOFF)
+        assert r.gmp_captured_at < datetime.combine(as_of, time(0))
+        assert r.subs_captured_at < datetime.combine(as_of, time(0))
 
 
 def test_seed_segments_present():

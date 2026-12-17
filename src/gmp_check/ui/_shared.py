@@ -1,7 +1,7 @@
-"""Shared Streamlit helpers: data loading, formatting, comparables rendering."""
+"""Shared Streamlit helpers: data loading, formatting, the reality-adjusted section."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -9,15 +9,20 @@ import streamlit as st
 
 from ..analysis import (
     MIN_COMPARABLES_FOR_ESTIMATE,
+    BacktestResult,
     IPORow,
-    accuracy_summary,
     actual_gain_pct,
-    comparables_are_sufficient,
+    backtest,
+    describe_bias,
     find_comparables,
     implied_gain_pct,
     issue_size_bucket,
+    reality_adjusted,
+    select_reference_snapshot,
     subscription_bucket,
+    subscription_is_partial,
 )
+from ..clock import now_ist
 from ..db import get_engine, get_session_factory, init_db
 from ..models import IPO
 
@@ -32,7 +37,7 @@ def disclaimer() -> None:
 
 
 def is_demo_data(df: pd.DataFrame) -> bool:
-    """True when every GMP snapshot in the DB came from the seed generator."""
+    """True when every GMP snapshot in use came from the seed generator."""
     if df.empty:
         return True
     sources = df["gmp_source"].dropna().astype(str)
@@ -42,7 +47,7 @@ def is_demo_data(df: pd.DataFrame) -> bool:
 def demo_banner(df: pd.DataFrame) -> None:
     if is_demo_data(df):
         st.warning(
-            "**Demo mode — fake data only.** This instance is running on seed "
+            "**Demo mode: fake data only.** This instance is running on seed "
             "data and does not reflect any real IPO. Import a CSV or wire up a "
             "live source to see real numbers."
         )
@@ -58,52 +63,70 @@ def page_header(title: str, subtitle: str | None = None) -> None:
     disclaimer()
 
 
+# --------------------------------------------------------------- formatting
+
+
+def na_to_none(value: Any) -> Any:
+    return None if pd.isna(value) else value
+
+
+def _missing(value: Any) -> bool:
+    return value is None or pd.isna(value)
+
+
 def fmt_pct(value: float | None, digits: int = 1) -> str:
-    if value is None or pd.isna(value):
-        return "N/A"
-    return f"{value:+.{digits}f}%"
+    return "N/A" if _missing(value) else f"{value:+.{digits}f}%"
 
 
 def fmt_pp(value: float | None, digits: int = 1) -> str:
-    if value is None or pd.isna(value):
-        return "N/A"
-    return f"{value:+.{digits}f} pp"
+    return "N/A" if _missing(value) else f"{value:+.{digits}f} pp"
+
+
+def fmt_abs_pp(value: float | None, digits: int = 1) -> str:
+    return "N/A" if _missing(value) else f"{value:.{digits}f} pp"
+
+
+def fmt_share(value: float | None) -> str:
+    return "N/A" if _missing(value) else f"{value:.0%}"
+
+
+def fmt_ci(ci: tuple[float, float] | None) -> str:
+    return "N/A" if ci is None else f"{ci[0]:.0%} to {ci[1]:.0%}"
 
 
 def fmt_rupees(value: float | None) -> str:
-    if value is None or pd.isna(value):
-        return "N/A"
-    return f"₹{value:,.2f}"
+    return "N/A" if _missing(value) else f"₹{value:,.2f}"
 
 
 def fmt_hours_since(dt: Any) -> str:
-    if dt is None or pd.isna(dt):
+    """Age of a stored (naive IST) timestamp."""
+    if _missing(dt):
         return "N/A"
     if isinstance(dt, pd.Timestamp):
         dt = dt.to_pydatetime()
-    if dt.tzinfo is None:
-        now = datetime.utcnow()
-    else:
-        now = datetime.now(UTC)
-    delta = now - dt
-    hours = int(delta.total_seconds() // 3600)
+    hours = int((now_ist() - dt).total_seconds() // 3600)
     if hours < 1:
         return "less than an hour ago"
     if hours == 1:
         return "1 hour ago"
     if hours < 48:
         return f"{hours} hours ago"
-    days = hours // 24
-    return f"{days} days ago"
+    return f"{hours // 24} days ago"
+
+
+def _round(value: float | None, digits: int = 1) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+# --------------------------------------------------------------------- data
 
 
 @st.cache_resource
 def _engine():
     engine = get_engine()
     init_db(engine)
-    # Demo-mode convenience: if the DB is empty (e.g. first boot on Streamlit
-    # Cloud), load the fake seed so the UI has something to show. Idempotent
-    # after that: the no-rows check only fires once per container restart.
+    # Demo convenience: an empty DB (e.g. first boot on Streamlit Cloud) gets the
+    # fake seed so the UI has something to show.
     from ..seed import seed_db
 
     SF = get_session_factory(engine)
@@ -115,19 +138,15 @@ def _engine():
 
 @st.cache_data(ttl=60, show_spinner=False)
 def load_dataframe() -> pd.DataFrame:
-    """One row per IPO with its latest GMP snapshot, subscription, and listing (if any)."""
-    engine = _engine()
-    SF = get_session_factory(engine)
+    """One row per IPO with its reference (pre-listing) GMP, subscription and listing."""
+    SF = get_session_factory(_engine())
     records = []
     with SF() as session:
         for ipo in session.query(IPO).all():
-            snap = (
-                max(ipo.gmp_snapshots, key=lambda s: s.captured_at)
-                if ipo.gmp_snapshots
-                else None
-            )
+            snap = select_reference_snapshot(ipo.gmp_snapshots, ipo.listing_date)
             subs = ipo.subscription
             listing = ipo.listing
+            subs_captured = subs.captured_at if subs else None
             records.append(
                 {
                     "id": ipo.id,
@@ -146,6 +165,7 @@ def load_dataframe() -> pd.DataFrame:
                     "qib_x": subs.qib_x if subs else None,
                     "nii_x": subs.nii_x if subs else None,
                     "retail_x": subs.retail_x if subs else None,
+                    "subs_partial": subscription_is_partial(subs_captured, ipo.close_date),
                     "listing_open": listing.listing_open if listing else None,
                     "listing_close": listing.listing_close if listing else None,
                 }
@@ -154,23 +174,21 @@ def load_dataframe() -> pd.DataFrame:
     if df.empty:
         return df
     df["implied_gain_pct"] = df.apply(
-        lambda r: implied_gain_pct(r["gmp_rupees"], r["issue_price"]), axis=1
+        lambda r: implied_gain_pct(na_to_none(r["gmp_rupees"]), r["issue_price"]), axis=1
     )
     df["actual_open_pct"] = df.apply(
-        lambda r: actual_gain_pct(r["listing_open"], r["issue_price"]), axis=1
+        lambda r: actual_gain_pct(na_to_none(r["listing_open"]), r["issue_price"]), axis=1
     )
     df["actual_close_pct"] = df.apply(
-        lambda r: actual_gain_pct(r["listing_close"], r["issue_price"]), axis=1
+        lambda r: actual_gain_pct(na_to_none(r["listing_close"]), r["issue_price"]), axis=1
     )
+    for col in ("implied_gain_pct", "actual_open_pct", "actual_close_pct"):
+        df[col] = pd.to_numeric(df[col])
     df["error_open_pts"] = df["actual_open_pct"] - df["implied_gain_pct"]
     df["error_close_pts"] = df["actual_close_pct"] - df["implied_gain_pct"]
-    df["subs_bucket"] = df["total_subs_x"].apply(subscription_bucket)
-    df["size_bucket"] = df["issue_size_cr"].apply(issue_size_bucket)
+    df["subs_bucket"] = df["total_subs_x"].apply(lambda x: subscription_bucket(na_to_none(x)))
+    df["size_bucket"] = df["issue_size_cr"].apply(lambda x: issue_size_bucket(na_to_none(x)))
     return df
-
-
-def _val(x: Any) -> Any:
-    return None if pd.isna(x) else x
 
 
 def dataframe_to_rows(df: pd.DataFrame) -> list[IPORow]:
@@ -180,94 +198,99 @@ def dataframe_to_rows(df: pd.DataFrame) -> list[IPORow]:
             name=r["name"],
             segment=r["segment"],
             issue_price=float(r["issue_price"]),
-            issue_size_cr=_val(r.get("issue_size_cr")),
-            gmp_rupees=_val(r.get("gmp_rupees")),
-            total_subs_x=_val(r.get("total_subs_x")),
-            listing_open=_val(r.get("listing_open")),
-            listing_close=_val(r.get("listing_close")),
+            issue_size_cr=na_to_none(r["issue_size_cr"]),
+            gmp_rupees=na_to_none(r["gmp_rupees"]),
+            total_subs_x=na_to_none(r["total_subs_x"]),
+            listing_open=na_to_none(r["listing_open"]),
+            listing_close=na_to_none(r["listing_close"]),
+            listing_date=na_to_none(r["listing_date"]),
         )
         for _, r in df.iterrows()
     ]
 
 
-def _comp_actual_pct(row: IPORow, which: str) -> float | None:
-    price = row.listing_open if which == "open" else row.listing_close
-    if price is None:
-        return None
-    return round((price - row.issue_price) / row.issue_price * 100, 1)
+@st.cache_data(ttl=300, show_spinner="Running the walk-forward backtest…")
+def run_backtest(df: pd.DataFrame, use: str) -> BacktestResult:
+    return backtest(dataframe_to_rows(df), use=use)
 
 
-def _comp_error(row: IPORow, implied: float) -> float | None:
-    if row.listing_open is None:
-        return None
-    actual = (row.listing_open - row.issue_price) / row.issue_price * 100
-    return round(actual - implied, 1)
+# ---------------------------------------------------- reality-adjusted view
 
 
 def render_reality_section(
     implied: float,
-    total_subs_x: float,
+    total_subs_x: float | None,
     segment: str,
-    past_df: pd.DataFrame,
+    universe_df: pd.DataFrame,
+    listed_before: date | None = None,
 ) -> None:
-    """Render the reality-adjusted estimate + comparables table.
+    """Reality-adjusted estimate plus the comparables table.
 
-    `implied` is the target IPO's implied gain percent (from its GMP).
-    `past_df` must contain only past IPOs with listing data.
+    ``universe_df`` must not contain the target IPO itself. ``listed_before`` limits
+    comparables to IPOs whose outcome was known by then.
     """
-    past_rows = dataframe_to_rows(past_df)
     comps = find_comparables(
-        target_gmp_pct=implied,
-        target_total_subs_x=total_subs_x,
-        universe=past_rows,
-        k=20,
-        distance_cutoff=2.0,
+        implied,
+        total_subs_x,
+        dataframe_to_rows(universe_df),
         same_segment=segment,
+        listed_before=listed_before,
+    )
+    plural = "" if len(comps) == 1 else "s"
+    basis = (
+        "GMP % and total subscription"
+        if total_subs_x is not None
+        else "GMP % only, because subscription is unknown"
     )
 
     st.subheader("Reality-adjusted estimate")
-    st.markdown(
-        f"**Based on {len(comps)} similar past IPO{'s' if len(comps) != 1 else ''}** "
-        f"(same segment, within distance cutoff of 2.0)."
-    )
+    st.markdown(f"**Based on {len(comps)} similar past {segment} IPO{plural}**, matched on {basis}.")
 
-    if not comparables_are_sufficient(comps):
+    est = reality_adjusted(implied, comps)
+    if est is None:
         st.warning(
-            f"Small sample: fewer than {MIN_COMPARABLES_FOR_ESTIMATE} comparable IPOs. "
-            "Not showing a point estimate. Treat the table below as examples, not a forecast."
+            f"Small sample: {len(comps)} comparable IPO{plural}, fewer than "
+            f"{MIN_COMPARABLES_FOR_ESTIMATE}. No reality-adjusted range is shown. "
+            "Treat the table below as examples, not a forecast."
         )
     else:
-        summary = accuracy_summary([c.row for c in comps])
-        adj_median = implied + summary.median_error
-        adj_p25 = implied + summary.p25_error
-        adj_p75 = implied + summary.p75_error
+        s = est.summary
         m1, m2, m3 = st.columns(3)
-        m1.metric("Implied (from GMP)", fmt_pct(implied))
-        m2.metric("Reality-adjusted median", fmt_pct(adj_median))
-        m3.metric("Reality-adjusted IQR", f"{fmt_pct(adj_p25)} to {fmt_pct(adj_p75)}")
+        m1.metric("Implied by GMP", fmt_pct(implied))
+        m2.metric(
+            "Reality-adjusted median",
+            fmt_pct(est.median),
+            delta=f"{est.median - implied:+.1f} pp vs GMP",
+            delta_color="off",
+        )
+        m3.metric("Middle 50% of comparables", f"{fmt_pct(est.p25)} to {fmt_pct(est.p75)}")
         st.caption(
-            f"Historically, GMP in this range has been off by a median of {fmt_pp(summary.median_error)} "
-            f"and had the right direction {summary.hit_rate:.0%} of the time (n={summary.n_with_direction})."
+            f"Among these {s.n_with_data} IPOs: {describe_bias(s.median_error)} "
+            f"GMP pointed the right direction {fmt_share(s.hit_rate)} of the time "
+            f"(95% CI {fmt_ci(s.hit_rate_ci)}). Measured at listing-day open."
         )
 
     st.divider()
     st.subheader("Closest comparable past IPOs")
     if not comps:
-        st.info("No past IPOs matched the distance cutoff. Try Manual mode with broader inputs.")
+        st.info("No past IPOs fell within the matching distance.")
         return
-    comp_table = pd.DataFrame(
+    table = pd.DataFrame(
         [
             {
                 "Name": c.row.name,
-                "Segment": c.row.segment,
-                "GMP implied %": round(c.implied_gain_pct, 1),
-                "Subs (x)": round(c.total_subs_x, 1),
-                "Listing open %": _comp_actual_pct(c.row, "open"),
-                "Listing close %": _comp_actual_pct(c.row, "close"),
-                "Error (pp, open)": _comp_error(c.row, c.implied_gain_pct),
+                "Listed": c.row.listing_date,
+                "Implied %": round(c.implied_gain_pct, 1),
+                "Subs (x)": c.row.total_subs_x,
+                "Open %": _round(actual_gain_pct(c.row.listing_open, c.row.issue_price)),
+                "Close %": _round(actual_gain_pct(c.row.listing_close, c.row.issue_price)),
+                "Error at open (pp)": round(
+                    actual_gain_pct(c.row.listing_open, c.row.issue_price) - c.implied_gain_pct,
+                    1,
+                ),
                 "Distance": round(c.distance, 2),
             }
             for c in comps
         ]
     )
-    st.dataframe(comp_table, use_container_width=True, hide_index=True)
+    st.dataframe(table, width="stretch", hide_index=True)

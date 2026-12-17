@@ -1,12 +1,14 @@
-"""Deterministic fake IPO seed data for development and tests."""
+"""Deterministic fake IPO seed data for development and the demo deployment."""
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from math import log1p
 
 from sqlalchemy.orm import Session
 
+from .clock import now_ist
 from .db import get_engine, get_session_factory, init_db
 from .models import IPO, GMPSnapshot, Listing, Subscription
 
@@ -35,18 +37,15 @@ class SeedRow:
     close_date: date
     listing_date: date
     gmp_rupees: float
+    gmp_captured_at: datetime
     qib_x: float
     nii_x: float
     retail_x: float
     total_x: float
-    # Listing may be None for upcoming (not-yet-listed) IPOs.
+    subs_captured_at: datetime
+    # None for upcoming (not-yet-listed) IPOs.
     listing_open: float | None = None
     listing_close: float | None = None
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SeedRow):
-            return NotImplemented
-        return vars(self) == vars(other)
 
 
 def _make_name(rng: random.Random, used: set[str]) -> str:
@@ -60,34 +59,70 @@ def _make_name(rng: random.Random, used: set[str]) -> str:
     return name
 
 
+def _issue_terms(rng: random.Random, segment: str) -> tuple[float, float]:
+    if segment == "SME":
+        return float(rng.randint(40, 300)), round(rng.uniform(5, 100), 1)
+    tier = rng.random()
+    if tier < 0.33:
+        price = rng.randint(80, 150)
+    elif tier < 0.75:
+        price = rng.randint(150, 450)
+    else:
+        price = rng.randint(450, 900)
+    return float(price), round(rng.uniform(100, 3000), 1)
+
+
+def _total_subscription(rng: random.Random) -> float:
+    r = rng.random()
+    if r < 0.25:
+        return round(rng.uniform(0.5, 5), 1)
+    if r < 0.60:
+        return round(rng.uniform(5, 20), 1)
+    if r < 0.85:
+        return round(rng.uniform(20, 50), 1)
+    return round(rng.uniform(50, 400), 1)
+
+
+def _gmp_pct(rng: random.Random, total_x: float) -> float:
+    # Rises with subscription but flattens out (log), as real GMPs rarely run away.
+    return max(-10.0, 3 + 12 * log1p(total_x) + rng.gauss(0, 8))
+
+
+def _category_splits(rng: random.Random, total_x: float) -> tuple[float, float, float]:
+    return (
+        round(total_x * rng.uniform(0.3, 2.5), 1),
+        round(total_x * rng.uniform(0.3, 3.0), 1),
+        round(total_x * rng.uniform(0.3, 2.0), 1),
+    )
+
+
 def generate_rows(
-    n_mainboard: int = 42,
-    n_sme: int = 18,
+    n_mainboard: int = 160,
+    n_sme: int = 60,
     n_upcoming: int = 4,
     seed: int = 42,
     as_of: date = date(2026, 12, 1),
 ) -> list[SeedRow]:
-    """Generate fake IPOs spanning the last ~5 years, plus a few upcoming ones (no listing yet)."""
+    """Fake IPOs listed over the ~5 years before ``as_of``, plus a few in bidding now.
+
+    Every GMP snapshot is captured before its IPO's listing-day cutoff, and
+    nothing is captured after ``as_of``.
+    """
     rng = random.Random(seed)
     rows: list[SeedRow] = []
     used_names: set[str] = set()
+    midnight = datetime.combine(as_of, time(0))
 
     for _ in range(n_upcoming):
         name = _make_name(rng, used_names)
-        listing_dt = as_of + timedelta(days=rng.randint(3, 30))
-        close_dt = listing_dt - timedelta(days=rng.randint(4, 10))
-        open_dt = close_dt - timedelta(days=rng.randint(2, 3))
         segment = "Mainboard" if rng.random() < 0.7 else "SME"
-        if segment == "Mainboard":
-            issue_price = float(rng.randint(150, 600))
-            size_cr = round(rng.uniform(200, 2000), 1)
-        else:
-            issue_price = float(rng.randint(60, 250))
-            size_cr = round(rng.uniform(10, 80), 1)
-        total_x = round(rng.uniform(3, 60), 1)
-        base_gmp_pct = 5 + total_x * 0.5 + rng.gauss(0, 10)
-        base_gmp_pct = max(-5, base_gmp_pct)
-        gmp_rupees = round(issue_price * base_gmp_pct / 100, 1)
+        issue_price, size_cr = _issue_terms(rng, segment)
+        open_dt = as_of - timedelta(days=rng.randint(1, 3))
+        close_dt = open_dt + timedelta(days=2)
+        listing_dt = close_dt + timedelta(days=3)
+        captured = midnight - timedelta(hours=rng.randint(2, 12))
+        total_x = _total_subscription(rng)
+        qib, nii, retail = _category_splits(rng, total_x)
         rows.append(
             SeedRow(
                 name=name,
@@ -98,58 +133,33 @@ def generate_rows(
                 open_date=open_dt,
                 close_date=close_dt,
                 listing_date=listing_dt,
-                gmp_rupees=gmp_rupees,
-                qib_x=round(total_x * rng.uniform(0.3, 2.5), 1),
-                nii_x=round(total_x * rng.uniform(0.3, 3.0), 1),
-                retail_x=round(total_x * rng.uniform(0.3, 2.0), 1),
+                gmp_rupees=round(issue_price * _gmp_pct(rng, total_x) / 100, 1),
+                gmp_captured_at=captured,
+                qib_x=qib,
+                nii_x=nii,
+                retail_x=retail,
                 total_x=total_x,
-                listing_open=None,
-                listing_close=None,
+                subs_captured_at=(
+                    datetime.combine(close_dt, time(18, 0)) if close_dt < as_of else captured
+                ),
             )
         )
 
     for segment, count in [("Mainboard", n_mainboard), ("SME", n_sme)]:
         for _ in range(count):
             name = _make_name(rng, used_names)
-            days_ago = rng.randint(30, 5 * 365)
-            listing_dt = as_of - timedelta(days=days_ago)
-            close_dt = listing_dt - timedelta(days=rng.randint(4, 10))
-            open_dt = close_dt - timedelta(days=rng.randint(2, 3))
-
-            if segment == "Mainboard":
-                tier = rng.random()
-                if tier < 0.33:
-                    issue_price = float(rng.randint(80, 150))
-                elif tier < 0.75:
-                    issue_price = float(rng.randint(150, 450))
-                else:
-                    issue_price = float(rng.randint(450, 900))
-                size_cr = round(rng.uniform(100, 3000), 1)
-            else:
-                issue_price = float(rng.randint(40, 300))
-                size_cr = round(rng.uniform(5, 100), 1)
-
-            r = rng.random()
-            if r < 0.25:
-                total_x = round(rng.uniform(0.5, 5), 1)
-            elif r < 0.60:
-                total_x = round(rng.uniform(5, 20), 1)
-            elif r < 0.85:
-                total_x = round(rng.uniform(20, 50), 1)
-            else:
-                total_x = round(rng.uniform(50, 400), 1)
-
-            base_gmp_pct = 2 + total_x * 0.8 + rng.gauss(0, 15)
-            base_gmp_pct = max(-12, base_gmp_pct)
-            gmp_rupees = round(issue_price * base_gmp_pct / 100, 1)
-
-            actual_pct = base_gmp_pct * rng.uniform(0.4, 1.1) + rng.gauss(0, 10)
+            issue_price, size_cr = _issue_terms(rng, segment)
+            listing_dt = as_of - timedelta(days=rng.randint(30, 5 * 365))
+            close_dt = listing_dt - timedelta(days=rng.randint(3, 6))
+            open_dt = close_dt - timedelta(days=2)
+            captured = datetime.combine(close_dt, time(18, 0))
+            total_x = _total_subscription(rng)
+            gmp_pct = _gmp_pct(rng, total_x)
+            actual_pct = gmp_pct * rng.uniform(0.5, 1.05) + rng.gauss(0, 8)
             if rng.random() < 0.08:
                 actual_pct = -abs(actual_pct) * rng.uniform(0.3, 0.9)
             listing_open = round(issue_price * (1 + actual_pct / 100), 2)
-            close_delta = rng.gauss(0, 5)
-            listing_close = round(listing_open * (1 + close_delta / 100), 2)
-
+            qib, nii, retail = _category_splits(rng, total_x)
             rows.append(
                 SeedRow(
                     name=name,
@@ -160,13 +170,15 @@ def generate_rows(
                     open_date=open_dt,
                     close_date=close_dt,
                     listing_date=listing_dt,
-                    gmp_rupees=gmp_rupees,
-                    qib_x=round(total_x * rng.uniform(0.3, 2.5), 1),
-                    nii_x=round(total_x * rng.uniform(0.3, 3.0), 1),
-                    retail_x=round(total_x * rng.uniform(0.3, 2.0), 1),
+                    gmp_rupees=round(issue_price * gmp_pct / 100, 1),
+                    gmp_captured_at=captured,
+                    qib_x=qib,
+                    nii_x=nii,
+                    retail_x=retail,
                     total_x=total_x,
+                    subs_captured_at=captured,
                     listing_open=listing_open,
-                    listing_close=listing_close,
+                    listing_close=round(listing_open * (1 + rng.gauss(0, 5) / 100), 2),
                 )
             )
     return rows
@@ -174,7 +186,7 @@ def generate_rows(
 
 def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
     if rows is None:
-        rows = generate_rows()
+        rows = generate_rows(as_of=now_ist().date())
     for row in rows:
         ipo = IPO(
             name=row.name,
@@ -188,11 +200,10 @@ def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
         )
         session.add(ipo)
         session.flush()
-        captured = datetime.combine(row.close_date, datetime.min.time())
         session.add(
             GMPSnapshot(
                 ipo_id=ipo.id,
-                captured_at=captured,
+                captured_at=row.gmp_captured_at,
                 gmp_rupees=row.gmp_rupees,
                 source="seed:fake",
             )
@@ -205,7 +216,7 @@ def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
                 retail_x=row.retail_x,
                 total_x=row.total_x,
                 source="seed:fake",
-                captured_at=captured,
+                captured_at=row.subs_captured_at,
             )
         )
         if row.listing_open is not None:
@@ -215,7 +226,7 @@ def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
                     listing_open=row.listing_open,
                     listing_close=row.listing_close,
                     source="seed:fake",
-                    captured_at=datetime.combine(row.listing_date, datetime.min.time()),
+                    captured_at=datetime.combine(row.listing_date, time(16, 0)),
                 )
             )
     session.commit()
