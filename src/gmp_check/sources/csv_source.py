@@ -22,6 +22,7 @@ import csv
 from datetime import date, datetime
 from pathlib import Path
 
+from ..clock import now_ist
 from .base import (
     FetchResult,
     GMPRecord,
@@ -137,10 +138,12 @@ class CSVSource:
 
         gmp_rupees = parse_float(row.get("gmp_rupees"))
         if gmp_rupees is not None:
+            # Without a timestamp, a historical row's GMP is taken as the final pre-listing
+            # figure (listing-day midnight IST, before the 09:00 cutoff).
             captured = parse_datetime(row.get("gmp_captured_at")) or (
                 datetime.combine(listing_date, datetime.min.time())
                 if listing_date
-                else datetime.now()
+                else now_ist()
             )
             result.gmp_snapshots.append(
                 GMPRecord(

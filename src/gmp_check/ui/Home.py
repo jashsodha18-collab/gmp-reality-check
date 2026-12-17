@@ -1,18 +1,20 @@
 """Home page: pick a current or recent IPO and see its reality-adjusted estimate."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import timedelta
 
 import pandas as pd
 import streamlit as st
 
+from gmp_check.clock import now_ist
 from gmp_check.ui._shared import (
-    dataframe_to_rows,
     demo_banner,
     fmt_hours_since,
     fmt_pct,
+    fmt_pp,
     fmt_rupees,
     load_dataframe,
+    na_to_none,
     page_header,
     render_reality_section,
 )
@@ -26,70 +28,77 @@ page_header(
 
 df = load_dataframe()
 if df.empty:
-    st.warning("No IPOs in the database. Run `python -m gmp_check.seed` to load fake data.")
+    st.warning("No IPOs in the database yet.")
     st.stop()
 demo_banner(df)
 
-today = pd.Timestamp(date.today())
-listing_date = pd.to_datetime(df["listing_date"])
-recent_mask = listing_date.isna() | (listing_date >= today - pd.Timedelta(days=60))
-recent_df = df[recent_mask].copy()
-recent_df["_sort"] = pd.to_datetime(recent_df["listing_date"])
-recent_df = recent_df.sort_values("_sort", ascending=False, na_position="first")
-
-if recent_df.empty:
+today = now_ist().date()
+listing_ts = pd.to_datetime(df["listing_date"])
+recent = df[listing_ts.isna() | (listing_ts >= pd.Timestamp(today - timedelta(days=60)))].copy()
+recent["_sort"] = pd.to_datetime(recent["listing_date"])
+recent = recent.sort_values("_sort", ascending=False, na_position="first")
+if recent.empty:
     st.info("No current or recent IPOs. Try the Manual page.")
     st.stop()
 
 
 def _label(row: pd.Series) -> str:
-    when = (
-        f"lists {row['listing_date']}"
-        if pd.notna(row["listing_date"])
-        else "upcoming"
-    )
-    return f"{row['name']}  —  {row['segment']}  ·  {when}"
+    listing_date = na_to_none(row["listing_date"])
+    if listing_date is None:
+        when = "listing date not set"
+    elif listing_date > today:
+        when = f"lists {listing_date:%d %b %Y}"
+    else:
+        when = f"listed {listing_date:%d %b %Y}"
+    return f"{row['name']}  ·  {row['segment']}  ·  {when}"
 
 
-options = {_label(r): int(r["id"]) for _, r in recent_df.iterrows()}
-label = st.selectbox("Pick an IPO", list(options.keys()))
-ipo = df[df["id"] == options[label]].iloc[0]
+options = {_label(r): int(r["id"]) for _, r in recent.iterrows()}
+choice = st.selectbox("Pick an IPO", list(options))
+ipo = df[df["id"] == options[choice]].iloc[0]
+has_listed = pd.notna(ipo["listing_open"])
 
 st.divider()
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Issue price", fmt_rupees(ipo["issue_price"]))
-c2.metric("Latest GMP", fmt_rupees(ipo["gmp_rupees"]))
+c2.metric("Last GMP before listing" if has_listed else "Latest GMP", fmt_rupees(ipo["gmp_rupees"]))
 c3.metric("Implied gain", fmt_pct(ipo["implied_gain_pct"]))
-c4.metric("GMP captured", fmt_hours_since(ipo["gmp_captured_at"]))
+c4.metric("GMP last updated", fmt_hours_since(ipo["gmp_captured_at"]))
 
-sub_bits = []
-if pd.notna(ipo["total_subs_x"]):
-    sub_bits.append(f"Total subscription: {ipo['total_subs_x']:.1f}x")
-if pd.notna(ipo["qib_x"]):
-    sub_bits.append(f"QIB: {ipo['qib_x']:.1f}x")
-if pd.notna(ipo["nii_x"]):
-    sub_bits.append(f"NII: {ipo['nii_x']:.1f}x")
-if pd.notna(ipo["retail_x"]):
-    sub_bits.append(f"Retail: {ipo['retail_x']:.1f}x")
-subs_line = "  ·  ".join(sub_bits) if sub_bits else "No subscription data"
-st.caption(
-    f"Source: {ipo['gmp_source']}  ·  Exchange: {ipo['exchange']}  ·  Segment: {ipo['segment']}"
-    + (f"  ·  {subs_line}" if sub_bits else "")
-)
+details = [f"Source: {ipo['gmp_source'] or 'N/A'}", f"Exchange: {ipo['exchange']}"]
+for col, label in (("total_subs_x", "Total"), ("qib_x", "QIB"), ("nii_x", "NII"), ("retail_x", "Retail")):
+    if pd.notna(ipo[col]):
+        details.append(f"{label} subscription: {ipo[col]:.1f}x")
+st.caption("  ·  ".join(details))
+
+if na_to_none(ipo["subs_partial"]):
+    st.info(
+        "Subscription was captured while bidding was still open, so the final figure may "
+        "be higher. Past IPOs are matched on their final subscription."
+    )
+
+if has_listed:
+    close_part = (
+        f", closed {fmt_rupees(ipo['listing_close'])} ({fmt_pct(ipo['actual_close_pct'])})"
+        if pd.notna(ipo["listing_close"])
+        else ""
+    )
+    st.markdown(
+        f"**Listing day:** opened {fmt_rupees(ipo['listing_open'])} "
+        f"({fmt_pct(ipo['actual_open_pct'])}){close_part}. "
+        f"Error vs GMP at open: {fmt_pp(ipo['error_open_pts'])}."
+    )
 
 st.divider()
 
-if pd.isna(ipo["implied_gain_pct"]) or pd.isna(ipo["total_subs_x"]):
-    st.info(
-        "Not enough data to compute comparables for this IPO "
-        "(GMP or total subscription is missing)."
-    )
+if pd.isna(ipo["implied_gain_pct"]):
+    st.info("No GMP was captured before this IPO listed, so there is nothing to compare.")
     st.stop()
 
-past_df = df[(df["id"] != ipo["id"]) & df["listing_open"].notna()]
 render_reality_section(
     implied=float(ipo["implied_gain_pct"]),
-    total_subs_x=float(ipo["total_subs_x"]),
+    total_subs_x=na_to_none(ipo["total_subs_x"]),
     segment=ipo["segment"],
-    past_df=past_df,
+    universe_df=df[df["id"] != ipo["id"]],
+    listed_before=na_to_none(ipo["listing_date"]),
 )
