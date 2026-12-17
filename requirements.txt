@@ -8,3 +8,5 @@ httpx>=0.27
 beautifulsoup4>=4.12
 lxml>=5.0
 python-dateutil>=2.9
+# Install this package itself so Streamlit Cloud can `from gmp_check.* import ...`
+-e .
