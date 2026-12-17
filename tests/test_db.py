@@ -54,13 +54,22 @@ def test_unique_name_listing(session):
 
 
 def test_seed_counts(session):
-    rows = generate_rows(n_mainboard=5, n_sme=3, seed=1)
+    rows = generate_rows(n_mainboard=5, n_sme=3, n_upcoming=0, seed=1)
     count = seed_db(session, rows)
     assert count == 8
     assert session.query(IPO).count() == 8
     assert session.query(GMPSnapshot).count() == 8
     assert session.query(Subscription).count() == 8
     assert session.query(Listing).count() == 8
+
+
+def test_seed_upcoming_has_no_listing(session):
+    rows = generate_rows(n_mainboard=2, n_sme=1, n_upcoming=3, seed=1)
+    seed_db(session, rows)
+    assert session.query(IPO).count() == 6
+    assert session.query(GMPSnapshot).count() == 6
+    assert session.query(Subscription).count() == 6
+    assert session.query(Listing).count() == 3
 
 
 def test_seed_deterministic():
@@ -70,6 +79,6 @@ def test_seed_deterministic():
 
 
 def test_seed_segments_present():
-    rows = generate_rows(n_mainboard=10, n_sme=5, seed=7)
+    rows = generate_rows(n_mainboard=10, n_sme=5, n_upcoming=0, seed=7)
     segments = {r.segment for r in rows}
     assert segments == {"Mainboard", "SME"}
