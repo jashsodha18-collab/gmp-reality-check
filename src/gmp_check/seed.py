@@ -39,8 +39,9 @@ class SeedRow:
     nii_x: float
     retail_x: float
     total_x: float
-    listing_open: float
-    listing_close: float
+    # Listing may be None for upcoming (not-yet-listed) IPOs.
+    listing_open: float | None = None
+    listing_close: float | None = None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SeedRow):
@@ -62,13 +63,50 @@ def _make_name(rng: random.Random, used: set[str]) -> str:
 def generate_rows(
     n_mainboard: int = 42,
     n_sme: int = 18,
+    n_upcoming: int = 4,
     seed: int = 42,
     as_of: date = date(2026, 12, 1),
 ) -> list[SeedRow]:
-    """Generate fake IPOs spanning the last ~5 years, covering various buckets."""
+    """Generate fake IPOs spanning the last ~5 years, plus a few upcoming ones (no listing yet)."""
     rng = random.Random(seed)
     rows: list[SeedRow] = []
     used_names: set[str] = set()
+
+    for _ in range(n_upcoming):
+        name = _make_name(rng, used_names)
+        listing_dt = as_of + timedelta(days=rng.randint(3, 30))
+        close_dt = listing_dt - timedelta(days=rng.randint(4, 10))
+        open_dt = close_dt - timedelta(days=rng.randint(2, 3))
+        segment = "Mainboard" if rng.random() < 0.7 else "SME"
+        if segment == "Mainboard":
+            issue_price = float(rng.randint(150, 600))
+            size_cr = round(rng.uniform(200, 2000), 1)
+        else:
+            issue_price = float(rng.randint(60, 250))
+            size_cr = round(rng.uniform(10, 80), 1)
+        total_x = round(rng.uniform(3, 60), 1)
+        base_gmp_pct = 5 + total_x * 0.5 + rng.gauss(0, 10)
+        base_gmp_pct = max(-5, base_gmp_pct)
+        gmp_rupees = round(issue_price * base_gmp_pct / 100, 1)
+        rows.append(
+            SeedRow(
+                name=name,
+                segment=segment,
+                exchange=rng.choice(["BSE", "NSE", "BSE,NSE"]),
+                issue_price=issue_price,
+                issue_size_cr=size_cr,
+                open_date=open_dt,
+                close_date=close_dt,
+                listing_date=listing_dt,
+                gmp_rupees=gmp_rupees,
+                qib_x=round(total_x * rng.uniform(0.3, 2.5), 1),
+                nii_x=round(total_x * rng.uniform(0.3, 3.0), 1),
+                retail_x=round(total_x * rng.uniform(0.3, 2.0), 1),
+                total_x=total_x,
+                listing_open=None,
+                listing_close=None,
+            )
+        )
 
     for segment, count in [("Mainboard", n_mainboard), ("SME", n_sme)]:
         for _ in range(count):
@@ -170,15 +208,16 @@ def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
                 captured_at=captured,
             )
         )
-        session.add(
-            Listing(
-                ipo_id=ipo.id,
-                listing_open=row.listing_open,
-                listing_close=row.listing_close,
-                source="seed:fake",
-                captured_at=datetime.combine(row.listing_date, datetime.min.time()),
+        if row.listing_open is not None:
+            session.add(
+                Listing(
+                    ipo_id=ipo.id,
+                    listing_open=row.listing_open,
+                    listing_close=row.listing_close,
+                    source="seed:fake",
+                    captured_at=datetime.combine(row.listing_date, datetime.min.time()),
+                )
             )
-        )
     session.commit()
     return len(rows)
 
