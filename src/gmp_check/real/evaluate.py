@@ -1,0 +1,209 @@
+"""Walk-forward evaluation of the Real database: model vs GMP-only, with coverage.
+
+Usage:
+    python -m gmp_check.real.evaluate [--db data/real/real.db]
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from ..analysis import (
+    MIN_COMPARABLES_FOR_ESTIMATE,
+    BacktestResult,
+    IPORow,
+    backtest,
+    select_reference_snapshot,
+)
+from ..db import default_db_path, open_mode, require_mode
+from ..models import IPO
+from .selection import COHORT_START, COMPLETED_BY, PILOT_SIZE, RULE_FIXED_ON
+
+
+@dataclass(frozen=True)
+class RealRow:
+    row: IPORow
+    ticker: str
+    gmp_status: str
+
+
+def load_rows(session: Session) -> list[RealRow]:
+    require_mode(session, "real")
+    rows = []
+    for ipo in session.query(IPO).all():
+        snap = select_reference_snapshot(ipo.gmp_snapshots, ipo.listing_date)
+        status = ipo.gmp_status or (
+            "missing" if snap is None else "zero" if snap.gmp_rupees == 0 else "ok"
+        )
+        rows.append(
+            RealRow(
+                row=IPORow(
+                    id=ipo.id,
+                    name=ipo.name,
+                    segment=ipo.segment,
+                    issue_price=ipo.issue_price,
+                    gmp_rupees=snap.gmp_rupees if snap and status in ("ok", "zero") else None,
+                    listing_open=ipo.listing.listing_open if ipo.listing else None,
+                    listing_close=ipo.listing.listing_close if ipo.listing else None,
+                    listing_date=ipo.listing_date,
+                ),
+                ticker=ipo.ticker or "",
+                gmp_status=status,
+            )
+        )
+    return rows
+
+
+def pilot_rows(rows: list[RealRow]) -> list[RealRow]:
+    """The selection rule's pilot: the 10 most recent completed main-board IPOs."""
+    done = [
+        r
+        for r in rows
+        if r.row.segment == "Mainboard" and r.row.listing_date and r.row.listing_date <= COMPLETED_BY
+    ]
+    done.sort(key=lambda r: (-r.row.listing_date.toordinal(), r.ticker))
+    return sorted(done[:PILOT_SIZE], key=lambda r: (r.row.listing_date, r.ticker))
+
+
+def cohort_rows(rows: list[RealRow]) -> list[RealRow]:
+    return sorted(
+        (
+            r
+            for r in rows
+            if r.row.segment == "Mainboard"
+            and r.row.listing_date
+            and COHORT_START <= r.row.listing_date <= COMPLETED_BY
+        ),
+        key=lambda r: (r.row.listing_date, r.ticker),
+    )
+
+
+@dataclass(frozen=True)
+class Coverage:
+    n: int
+    first_listing: date | None
+    last_listing: date | None
+    issue_price: int
+    listing_open: int
+    gmp_ok: int  # non-zero reference GMP
+    gmp_zero: int
+    gmp_missing: int
+    gmp_after_cutoff_only: int
+    gmp_conflict: int
+    gmp_and_open: int  # usable as a prediction target
+
+    @property
+    def gmp_reference(self) -> int:
+        return self.gmp_ok + self.gmp_zero
+
+
+def coverage(rows: list[RealRow]) -> Coverage:
+    def count(status: str) -> int:
+        return sum(1 for r in rows if r.gmp_status == status)
+
+    dates = [r.row.listing_date for r in rows if r.row.listing_date]
+    return Coverage(
+        n=len(rows),
+        first_listing=min(dates) if dates else None,
+        last_listing=max(dates) if dates else None,
+        issue_price=sum(1 for r in rows if r.row.issue_price is not None),
+        listing_open=sum(1 for r in rows if r.row.listing_open is not None),
+        gmp_ok=count("ok"),
+        gmp_zero=count("zero"),
+        gmp_missing=count("missing"),
+        gmp_after_cutoff_only=count("after_cutoff_only"),
+        gmp_conflict=count("conflict"),
+        gmp_and_open=sum(
+            1
+            for r in rows
+            if r.row.gmp_rupees is not None
+            and r.row.listing_open is not None
+            and r.row.issue_price is not None
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class CohortEvaluation:
+    coverage: Coverage
+    backtest: BacktestResult
+
+    @property
+    def comparable(self) -> bool:
+        return self.backtest.n_evaluated >= MIN_COMPARABLES_FOR_ESTIMATE
+
+
+def evaluate(rows: list[RealRow]) -> CohortEvaluation:
+    return CohortEvaluation(coverage=coverage(rows), backtest=backtest([r.row for r in rows]))
+
+
+def _coverage_lines(c: Coverage) -> list[str]:
+    return [
+        f"  IPOs: {c.n}, listed {c.first_listing} to {c.last_listing}",
+        f"  final issue price: {c.issue_price}/{c.n}   listing-day open: {c.listing_open}/{c.n}",
+        f"  reference GMP: {c.gmp_reference}/{c.n} (of which zero: {c.gmp_zero})",
+        f"  GMP missing: {c.gmp_missing}   only after cutoff: {c.gmp_after_cutoff_only}"
+        f"   unverifiable (conflicting): {c.gmp_conflict}",
+        f"  usable targets (GMP, issue price and open): {c.gmp_and_open}/{c.n}",
+    ]
+
+
+def format_report(rows: list[RealRow]) -> str:
+    lines = [f"Real-data evaluation (rules fixed {RULE_FIXED_ON}; see docs/REAL_DATA.md)", ""]
+    if not rows:
+        lines.append("No real data imported. See docs/REAL_DATA.md, 'Running the pilot'.")
+        return "\n".join(lines)
+
+    pilot = pilot_rows(rows)
+    lines.append(f"Import pilot ({len(pilot)} of {PILOT_SIZE} IPOs):")
+    lines += _coverage_lines(coverage(pilot))
+    lines += ["  The pilot checks the import. No accuracy claim is made from it.", ""]
+
+    cohort = cohort_rows(rows)
+    result = evaluate(cohort)
+    bt = result.backtest
+    lines.append(f"Evaluation cohort ({COHORT_START} to {COMPLETED_BY}):")
+    lines += _coverage_lines(result.coverage)
+    lines.append(
+        f"  eligible (>= {MIN_COMPARABLES_FOR_ESTIMATE} earlier comparables): {bt.n_evaluated}"
+        f"   skipped for too few comparables: {bt.n_skipped}"
+    )
+    if not result.comparable:
+        lines.append(
+            f"  Too few eligible IPOs to compare the model with GMP-only "
+            f"(need {MIN_COMPARABLES_FOR_ESTIMATE}, have {bt.n_evaluated}). "
+            "No rule was relaxed and no edge is claimed."
+        )
+    else:
+        diff = bt.mean_abs_error_adjusted - bt.mean_abs_error_raw
+        lines += [
+            f"  On the same {bt.n_evaluated} eligible IPOs (listing-day open):",
+            f"    mean absolute error, GMP-only: {bt.mean_abs_error_raw:.2f} pp",
+            f"    mean absolute error, model:    {bt.mean_abs_error_adjusted:.2f} pp ({diff:+.2f} pp)",
+            f"    model closer: {bt.n_model_closer}   GMP-only closer: {bt.n_gmp_closer}"
+            f"   tied: {bt.n_tied}",
+            f"    actual inside the model's middle-50% range: {bt.iqr_coverage:.0%}",
+            "  Descriptive only: one cohort, no significance test, not a forecast.",
+        ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Evaluate the Real database.")
+    parser.add_argument("--db", type=Path, default=default_db_path("real"))
+    args = parser.parse_args(argv)
+    if not args.db.exists():
+        print(format_report([]))
+        return 1
+    with open_mode("real", args.db)() as session:
+        print(format_report(load_rows(session)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

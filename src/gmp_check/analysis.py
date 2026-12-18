@@ -5,7 +5,7 @@ All timestamps are naive datetimes in IST (Asia/Kolkata); see CLAUDE.md.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from math import log1p, sqrt
 from statistics import mean, median
 from typing import Iterable, Literal, Protocol, Sequence, TypeVar
@@ -15,9 +15,6 @@ SizeBucket = Literal["<100cr", "100-500cr", "500-2000cr", "2000cr+"]
 Segment = Literal["Mainboard", "SME"]
 ListingPrice = Literal["open", "close"]
 
-# The listing-day special pre-open session starts at 09:00 IST. A GMP captured
-# at or after that moment can already reflect price discovery (look-ahead).
-LISTING_CUTOFF = time(9, 0)
 # Public bidding closes at 17:00 IST on the issue's close date.
 BIDDING_CLOSE = time(17, 0)
 
@@ -31,7 +28,7 @@ class IPORow:
     id: int
     name: str
     segment: Segment
-    issue_price: float
+    issue_price: float | None
     issue_size_cr: float | None = None
     gmp_rupees: float | None = None
     total_subs_x: float | None = None
@@ -43,14 +40,17 @@ class IPORow:
 # ---------------------------------------------------------------- formulas
 
 
-def implied_gain_pct(gmp: float | None, issue_price: float) -> float | None:
-    if gmp is None or issue_price <= 0:
+def implied_gain_pct(gmp: float | None, issue_price: float | None) -> float | None:
+    """GMP-only prediction. A GMP of 0 predicts 0%; only a missing GMP gives None."""
+    if gmp is None or issue_price is None or issue_price <= 0:
         return None
     return (gmp / issue_price) * 100.0
 
 
-def actual_gain_pct(listing_price: float | None, issue_price: float) -> float | None:
-    if listing_price is None or issue_price <= 0:
+def actual_gain_pct(
+    listing_price: float | None, issue_price: float | None
+) -> float | None:
+    if listing_price is None or issue_price is None or issue_price <= 0:
         return None
     return ((listing_price - issue_price) / issue_price) * 100.0
 
@@ -103,19 +103,38 @@ class _Snapshot(Protocol):
 _S = TypeVar("_S", bound=_Snapshot)
 
 
+def prediction_cutoff(listing_date: date) -> datetime:
+    """Last moment a GMP can be observed and still count: end of the prior day, IST."""
+    return datetime.combine(listing_date - timedelta(days=1), time.max)
+
+
+def effective_time(snapshot: _Snapshot) -> datetime:
+    """When an observation was known by. A date-only observation counts at the end of its day."""
+    if getattr(snapshot, "captured_precision", "datetime") == "date":
+        return datetime.combine(snapshot.captured_at.date(), time.max)
+    return snapshot.captured_at
+
+
 def select_reference_snapshot(
     snapshots: Iterable[_S], listing_date: date | None
 ) -> _S | None:
-    """The GMP snapshot to judge an IPO by: the latest one captured before listing.
+    """The GMP an IPO is judged by: the latest observation available by the end of the
+    calendar day before listing (IST).
 
-    Snapshots captured at or after 09:00 IST on listing day are excluded. Without a
-    listing date (not yet scheduled) the latest snapshot is used.
+    Without a listing date (not yet scheduled) the latest observation is used. If the
+    latest moment holds observations that disagree, the GMP is unverifiable: None.
     """
     pool = list(snapshots)
     if listing_date is not None:
-        cutoff = datetime.combine(listing_date, LISTING_CUTOFF)
-        pool = [s for s in pool if s.captured_at < cutoff]
-    return max(pool, key=lambda s: s.captured_at, default=None)
+        cutoff = prediction_cutoff(listing_date)
+        pool = [s for s in pool if effective_time(s) <= cutoff]
+    if not pool:
+        return None
+    latest = max(effective_time(s) for s in pool)
+    tied = [s for s in pool if effective_time(s) == latest]
+    if len({s.gmp_rupees for s in tied}) > 1:
+        return None
+    return tied[0]
 
 
 def subscription_is_partial(
@@ -398,13 +417,16 @@ def reality_adjusted(
 
 @dataclass(frozen=True)
 class BacktestResult:
-    n_evaluated: int
-    n_skipped: int  # listed IPOs with too few earlier comparables
+    n_evaluated: int  # eligible: GMP, listing price and enough earlier comparables
+    n_skipped: int  # GMP and listing price, but too few earlier comparables
     median_abs_error_raw: float | None
     median_abs_error_adjusted: float | None
     mean_abs_error_raw: float | None
     mean_abs_error_adjusted: float | None
     iqr_coverage: float | None  # share of actuals inside the stated middle-50% range
+    n_model_closer: int = 0  # same eligible IPOs, paired: model nearer the actual
+    n_gmp_closer: int = 0
+    n_tied: int = 0
 
 
 def backtest(
@@ -447,6 +469,7 @@ def backtest(
             covered += 1
 
     n = len(adj_abs)
+    pairs = list(zip(adj_abs, raw_abs))
     return BacktestResult(
         n_evaluated=n,
         n_skipped=skipped,
@@ -455,4 +478,7 @@ def backtest(
         mean_abs_error_raw=mean(raw_abs) if n else None,
         mean_abs_error_adjusted=mean(adj_abs) if n else None,
         iqr_coverage=covered / n if n else None,
+        n_model_closer=sum(1 for a, r in pairs if a < r - 1e-9),
+        n_gmp_closer=sum(1 for a, r in pairs if r < a - 1e-9),
+        n_tied=sum(1 for a, r in pairs if abs(a - r) <= 1e-9),
     )

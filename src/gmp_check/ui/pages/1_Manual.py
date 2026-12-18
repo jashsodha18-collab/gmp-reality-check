@@ -5,9 +5,10 @@ import streamlit as st
 
 from gmp_check.analysis import implied_gain_pct
 from gmp_check.ui._shared import (
-    demo_banner,
+    choose_mode,
     fmt_pct,
     load_dataframe,
+    mode_banner,
     page_header,
     render_reality_section,
 )
@@ -18,8 +19,9 @@ page_header(
     "Manual mode",
     "Type in issue price, GMP and (if known) subscription. Company name is just a label.",
 )
-df = load_dataframe()
-demo_banner(df)
+mode = choose_mode()
+df = load_dataframe(mode)
+mode_banner(mode, df)
 
 # Outside the form: widgets inside a form don't rerun the page, so the GMP fields
 # below could not switch between single and range until submit.

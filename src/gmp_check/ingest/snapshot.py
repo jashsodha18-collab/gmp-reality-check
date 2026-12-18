@@ -5,12 +5,12 @@ source does not stop the others. Exit code is 0 if every source succeeded,
 1 if any errored or no sources were configured.
 
 Usage:
-    python -m gmp_check.ingest.snapshot --csv path/to/file.csv [--csv another.csv]
-    python -m gmp_check.ingest.snapshot --csv file.csv --dry-run
+    python -m gmp_check.ingest.snapshot --mode real --csv path/to/file.csv [--csv another.csv]
+    python -m gmp_check.ingest.snapshot --mode real --csv file.csv --dry-run
 
 Schedule example (cron, 6 PM daily):
     0 18 * * *  cd ~/gmp-reality-check && .venv/bin/python -m gmp_check.ingest.snapshot \\
-                    --csv ~/Downloads/gmp_latest.csv >> data/logs/cron.out 2>&1
+                    --mode real --csv ~/Downloads/gmp_latest.csv >> data/logs/cron.out 2>&1
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from typing import Callable
 
 from sqlalchemy.orm import Session
 
-from ..db import DEFAULT_DB_PATH, get_engine, get_session_factory, init_db
+from ..db import DATA_DIR, MODES, Mode, open_mode
 from ..sources.base import Source
 from ..sources.csv_source import CSVSource
 from ..sources.importer import ImportStats, apply_fetch
@@ -95,10 +95,8 @@ def build_sources(csv_paths: list[str] | None) -> list[Source]:
     return sources
 
 
-def _default_session_factory() -> SessionFactory:
-    engine = get_engine()
-    init_db(engine)
-    return get_session_factory(engine)
+def _session_factory(mode: Mode) -> SessionFactory:
+    return open_mode(mode)
 
 
 def _setup_logging(verbose: bool, log_file: Path | None) -> None:
@@ -131,6 +129,12 @@ def main(argv: list[str] | None = None) -> int:
         help="CSV file to import (may be passed multiple times).",
     )
     parser.add_argument(
+        "--mode",
+        choices=MODES,
+        required=True,
+        help="Database to write to. The Real database refuses synthetic rows.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Parse each source but do not commit.",
@@ -138,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
-    _setup_logging(args.verbose, DEFAULT_DB_PATH.parent / "logs" / "snapshot.log")
+    _setup_logging(args.verbose, DATA_DIR / "logs" / "snapshot.log")
     log.info("Snapshot run start: %s", datetime.now().isoformat(timespec="seconds"))
 
     sources = build_sources(args.csv)
@@ -146,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("No sources configured. Pass --csv PATH (or wire up another adapter).")
         return 1
 
-    outcomes = run_sources(sources, _default_session_factory(), dry_run=args.dry_run)
+    outcomes = run_sources(sources, _session_factory(args.mode), dry_run=args.dry_run)
     ok = sum(1 for o in outcomes if o.ok)
     errored = len(outcomes) - ok
     log.info("Snapshot run done. Succeeded: %d, errored: %d", ok, errored)

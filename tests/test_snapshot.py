@@ -16,7 +16,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "sample_ipos.csv"
 @pytest.fixture
 def session_factory(tmp_path):
     engine = get_engine(tmp_path / "snap.db")
-    init_db(engine)
+    init_db(engine, "demo")
     return get_session_factory(engine)
 
 

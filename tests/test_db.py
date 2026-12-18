@@ -6,8 +6,15 @@ from datetime import date, datetime, time
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from gmp_check.analysis import LISTING_CUTOFF
-from gmp_check.db import get_engine, get_session_factory, init_db
+from gmp_check.analysis import prediction_cutoff
+from gmp_check.db import (
+    ModeMismatchError,
+    default_db_path,
+    get_engine,
+    get_session_factory,
+    init_db,
+    open_mode,
+)
 from gmp_check.models import GMPSnapshot, IPO, Listing, Subscription
 from gmp_check.seed import generate_rows, seed_db
 
@@ -15,7 +22,7 @@ from gmp_check.seed import generate_rows, seed_db
 @pytest.fixture
 def session(tmp_path):
     engine = get_engine(tmp_path / "test.db")
-    init_db(engine)
+    init_db(engine, "demo")
     SessionFactory = get_session_factory(engine)
     with SessionFactory() as s:
         yield s
@@ -83,10 +90,32 @@ def test_seed_deterministic():
 def test_seed_snapshots_respect_time():
     as_of = date(2026, 12, 1)
     for r in generate_rows(seed=3, as_of=as_of):
-        # Never captured after the listing-day cutoff (no look-ahead) or in the future.
-        assert r.gmp_captured_at < datetime.combine(r.listing_date, LISTING_CUTOFF)
+        # Never captured after the prior-day cutoff (no look-ahead) or in the future.
+        assert r.gmp_captured_at <= prediction_cutoff(r.listing_date)
         assert r.gmp_captured_at < datetime.combine(as_of, time(0))
         assert r.subs_captured_at < datetime.combine(as_of, time(0))
+
+
+class TestModes:
+    def test_demo_and_real_live_in_different_files(self):
+        assert default_db_path("demo") != default_db_path("real")
+
+    def test_mode_is_stamped_and_enforced(self, tmp_path):
+        engine = get_engine(tmp_path / "x.db")
+        init_db(engine, "real")
+        init_db(engine, "real")  # idempotent
+        with pytest.raises(ModeMismatchError):
+            init_db(engine, "demo")
+
+    def test_seed_refuses_real_database(self, tmp_path):
+        with open_mode("real", tmp_path / "real.db")() as s:
+            with pytest.raises(ModeMismatchError):
+                seed_db(s, generate_rows(n_mainboard=2, n_sme=0, n_upcoming=0))
+            assert s.query(IPO).count() == 0
+
+    def test_unknown_mode_rejected(self, tmp_path):
+        with pytest.raises(ValueError):
+            init_db(get_engine(tmp_path / "y.db"), "staging")  # type: ignore[arg-type]
 
 
 def test_seed_names_are_obviously_fictional():

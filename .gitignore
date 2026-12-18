@@ -7,8 +7,12 @@ env/
 
 data/gmp.db
 data/gmp.db-journal
+data/demo.db
 data/snapshots/
 data/logs/
+# Real data: official NSE files, hand-recorded GMP and the database built from them.
+# Not redistributable; must never be committed.
+data/real/
 
 .pytest_cache/
 .ruff_cache/

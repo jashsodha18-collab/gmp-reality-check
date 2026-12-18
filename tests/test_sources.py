@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from gmp_check.db import get_engine, get_session_factory, init_db
+from gmp_check.db import ModeMismatchError, get_engine, get_session_factory, init_db, open_mode
 from gmp_check.models import GMPSnapshot, IPO, Listing, Subscription
 from gmp_check.sources.csv_source import CSVSource, parse_date, parse_datetime, parse_float
 from gmp_check.sources.importer import apply_fetch
@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "sample_ipos.csv"
 @pytest.fixture
 def session(tmp_path):
     engine = get_engine(tmp_path / "test.db")
-    init_db(engine)
+    init_db(engine, "demo")
     SF = get_session_factory(engine)
     with SF() as s:
         yield s
@@ -145,12 +145,36 @@ class TestCSVSource:
         path = _write_csv(
             tmp_path,
             """
-            name,segment,issue_price,gmp_rupees,listing_date
-            Foo Ltd,Mainboard,100,10,2024-01-15
+            name,segment,issue_price,gmp_rupees,gmp_captured_at,listing_date
+            Foo Ltd,Mainboard,100,10,2024-01-14 18:00,2024-01-15
             """,
         )
         result = CSVSource(path).fetch()
         assert result.gmp_snapshots[0].source == "csv:ipo.csv"
+        assert result.gmp_snapshots[0].captured_precision == "datetime"
+
+    def test_gmp_without_timestamp_is_rejected(self, tmp_path):
+        path = _write_csv(
+            tmp_path,
+            """
+            name,segment,issue_price,gmp_rupees,listing_date
+            Foo Ltd,Mainboard,100,10,2024-01-15
+            """,
+        )
+        with pytest.raises(ValueError, match="gmp_captured_at"):
+            CSVSource(path).fetch()
+
+    def test_date_only_timestamp_has_date_precision(self, tmp_path):
+        path = _write_csv(
+            tmp_path,
+            """
+            name,segment,issue_price,gmp_rupees,gmp_captured_at,listing_date
+            Foo Ltd,Mainboard,100,0,2024-01-14,2024-01-15
+            """,
+        )
+        snap = CSVSource(path).fetch().gmp_snapshots[0]
+        assert snap.captured_precision == "date"
+        assert snap.gmp_rupees == 0  # zero GMP is a value, not a blank
 
     def test_line_number_in_error(self, tmp_path):
         path = _write_csv(
@@ -255,6 +279,12 @@ class TestImporter:
         assert stats.gmp_snapshots_added == 0
         assert stats.subs_added == 0
         assert stats.listings_added == 0
+
+    def test_real_database_refuses_synthetic_rows(self, tmp_path):
+        with open_mode("real", tmp_path / "real.db")() as s:
+            with pytest.raises(ModeMismatchError, match="synthetic"):
+                apply_fetch(s, CSVSource(FIXTURE).fetch())
+            assert s.query(IPO).count() == 0
 
     def test_listing_optional(self, session):
         result = CSVSource(FIXTURE).fetch()

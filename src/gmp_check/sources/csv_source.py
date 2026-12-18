@@ -15,14 +15,16 @@ Recognized columns (any subset):
 Blanks are treated as NULL (per CLAUDE.md: never fabricate missing data).
 Extra columns are ignored. Dates accept ``YYYY-MM-DD``, ``DD/MM/YYYY``,
 ``DD-MM-YYYY`` or ``DD MMM YYYY``.
+
+``gmp_captured_at`` (IST) is required whenever ``gmp_rupees`` is given. A value
+with a time is stored as exact; a date alone is stored with ``date`` precision.
 """
 from __future__ import annotations
 
 import csv
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 
-from ..clock import now_ist
 from .base import (
     FetchResult,
     GMPRecord,
@@ -73,6 +75,22 @@ def parse_datetime(value: str | None) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def parse_observed_at(value: str | None) -> tuple[datetime, str] | None:
+    """An observation time and its precision: ("datetime") with a time, ("date") without."""
+    s = _clean(value)
+    if not s:
+        return None
+    for fmt in _DATETIME_FORMATS:
+        if fmt == "%Y-%m-%d":
+            continue
+        try:
+            return datetime.strptime(s, fmt), "datetime"
+        except ValueError:
+            continue
+    day = parse_date(s)
+    return (datetime.combine(day, time.min), "date") if day else None
 
 
 class CSVSource:
@@ -138,18 +156,19 @@ class CSVSource:
 
         gmp_rupees = parse_float(row.get("gmp_rupees"))
         if gmp_rupees is not None:
-            # Without a timestamp, a historical row's GMP is taken as the final pre-listing
-            # figure (listing-day midnight IST, before the 09:00 cutoff).
-            captured = parse_datetime(row.get("gmp_captured_at")) or (
-                datetime.combine(listing_date, datetime.min.time())
-                if listing_date
-                else now_ist()
-            )
+            observed = parse_observed_at(row.get("gmp_captured_at"))
+            if observed is None:
+                raise ValueError(
+                    "'gmp_captured_at' is required with a GMP: without it the value "
+                    "can't be checked against the pre-listing cutoff"
+                )
+            captured, precision = observed
             result.gmp_snapshots.append(
                 GMPRecord(
                     ipo_name=name,
                     listing_date=listing_date,
                     captured_at=captured,
+                    captured_precision=precision,
                     gmp_rupees=gmp_rupees,
                     gmp_low=parse_float(row.get("gmp_low")),
                     gmp_high=parse_float(row.get("gmp_high")),
