@@ -12,7 +12,7 @@ import pytest
 from gmp_check.analysis import IPORow
 from gmp_check.db import is_synthetic_source, open_mode
 from gmp_check.models import GMPSnapshot, IPO, Listing
-from gmp_check.real import build
+from gmp_check.real import build, gmptoday
 from gmp_check.real.evaluate import (
     RealRow,
     coverage,
@@ -20,6 +20,7 @@ from gmp_check.real.evaluate import (
     format_report,
     load_rows,
     pilot_rows,
+    projected_eligible,
 )
 from gmp_check.real.gmp_observations import GMPObservation, RejectedRow, read_observations
 from gmp_check.real.nse import (
@@ -357,7 +358,27 @@ class TestBuild:
         assert "2026-12-03  have" in out
         assert "2026-12-09  MISSING" in out
         assert "4 still to download" in out
-        assert not db.exists()  # planning writes nothing
+        # FXT03 and FXT04 have a reference GMP and both price files are present.
+        assert "only IPOs with a reference GMP matter: 2 IPO(s) on 2 listing date(s), 0 of them" in out
+        assert "Projected eligible walk-forward comparisons once those prices are in: 0" in out
+        assert not db.exists()  # planning never touches the database
+
+    def test_reads_every_gmp_file_and_names_the_file_in_rejections(self, tmp_path, capsys):
+        raw, gmp, db = _raw_files(tmp_path)
+        extra = write(
+            tmp_path / "gmp_observations_extra.csv",
+            f"""
+            {OBS_HEADER}
+            FXT06,7,2026-12-05,date,Other source,{URL},
+            FXT07,,2026-12-06,date,Other source,{URL},
+            """,
+        )
+        args = ["--scope", "pilot", "--raw-dir", str(raw), "--gmp", str(gmp), "--gmp", str(extra), "--db", str(db)]
+        assert build.main(args) == 0
+        out = capsys.readouterr().out
+        assert "gmp_row_rejected FXT07: line 3: gmp_observations_extra.csv: GMP missing" in out
+        with open_mode("real", db)() as s:
+            assert s.query(IPO).filter_by(ticker="FXT06").one().gmp_status == "ok"
 
     def test_build_imports_with_provenance_and_keeps_missing_gmp(self, tmp_path, capsys):
         raw, gmp, db = _raw_files(tmp_path)
@@ -467,3 +488,126 @@ class TestEvaluate:
     def test_pilot_is_ten_most_recent(self):
         rows = self._series(25)
         assert [r.ticker for r in pilot_rows(rows)] == [f"FX{i:03d}" for i in range(15, 25)]
+
+    def test_projected_eligible_uses_order_and_gmp_only(self):
+        same = [(self.START + timedelta(days=i), 20.0) for i in range(15)]
+        assert projected_eligible(same) == 5  # days 10-14 each have 10 earlier matches
+        spread = [(self.START + timedelta(days=i), 15.0 * i) for i in range(15)]
+        assert projected_eligible(spread) == 0  # nothing within 10 points of GMP %
+        same_day = [(self.START, 20.0)] * 15
+        assert projected_eligible(same_day) == 0  # same-day listings are not "earlier"
+
+
+FEED = {
+    "dataset": "fixture feed",
+    "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+    "generated_at": "2026-12-18T18:00:00+05:30",
+    "coverage": "fixture",
+    "rows": [
+        {"name": "Fixture Alpha", "type": "Mainboard", "listed": "2026-12-01", "gmp": 12.5,
+         "gmp_min": 10, "gmp_max": 15, "n": 6, "read_on": "2026-11-30"},
+        {"name": "Fixture Beta & Sons", "type": "Mainboard", "listed": "2026-12-02", "gmp": 0,
+         "gmp_min": 0, "gmp_max": 0, "n": 5, "read_on": "2026-12-01"},
+        {"name": "Fixture Gamma", "type": "Mainboard", "listed": "2026-12-03", "gmp": None,
+         "gmp_min": None, "gmp_max": None, "n": 0, "read_on": None},
+        {"name": "Fixture Sme", "type": "SME", "listed": "2026-12-03", "gmp": 9,
+         "gmp_min": 9, "gmp_max": 9, "n": 4, "read_on": "2026-12-02"},
+        {"name": "Fixture Delta", "type": "Mainboard", "listed": "2026-12-04", "gmp": 3,
+         "gmp_min": 3, "gmp_max": 3, "n": 5, "read_on": "2026-12-03"},
+    ],
+}  # fmt: skip
+
+
+class TestGMPToday:
+    @staticmethod
+    def _issue(company, symbol, listed):
+        return OfficialIssue(company, symbol, "Equity", "Fresh Issue", 100.0, "100", listed, None, None, "past.csv", 2)
+
+    def _issues(self):
+        return [
+            self._issue("Fixture Alpha Limited", "FALPHA", date(2026, 12, 1)),
+            self._issue("Fixture Beta and Sons Limited", "FBETA", date(2026, 12, 2)),
+            self._issue("Fixture Gamma Limited", "FGAMMA", date(2026, 12, 3)),
+            # Longer official name: matched by prefix because it is the only IPO that day.
+            self._issue("Fixture Delta Industries Limited", "FDELTA", date(2026, 12, 4)),
+        ]
+
+    def test_normalise_name(self):
+        assert gmptoday.normalise_name("Tmc Transformers (India)") == gmptoday.normalise_name(
+            "TMC Transformers (India) Limited"
+        )
+        assert gmptoday.normalise_name("A & B Ltd.") == "a and b"
+
+    def test_match_by_name_and_listing_date(self, tmp_path):
+        path = tmp_path / "feed.json"
+        path.write_text(__import__("json").dumps(FEED))
+        rows, meta = gmptoday.read_feed(path)
+        assert meta["licence"].startswith("CC BY 4.0")
+        matched, unmatched = gmptoday.match(rows, self._issues())
+        assert {m.issue.symbol for m in matched} == {"FALPHA", "FBETA", "FGAMMA", "FDELTA"}
+        assert [(r.name, why) for r, why in unmatched] == [
+            ("Fixture Sme", "no main-board IPO of that name listed that day")
+        ]
+
+        out = gmptoday.observation_rows(matched, skip_symbols={"FDELTA"})
+        assert [(o["symbol"], o["gmp_rupees"], o["observed_at"], o["precision"]) for o in out] == [
+            ("FALPHA", "12.5", "2026-11-30", "date"),
+            ("FBETA", "0", "2026-12-01", "date"),  # a genuine zero stays a zero
+        ]  # FGAMMA has no GMP; FDELTA is kept from the curated file
+        assert all("CC BY 4.0" in o["notes"] and o["source_url"] == gmptoday.FEED_URL for o in out)
+
+    def test_ambiguous_names_are_not_guessed(self):
+        row = gmptoday.FeedRow("Fixture", "Mainboard", date(2026, 12, 1), 5, 5, 5, 5, date(2026, 11, 30))
+        issues = [official("FA", date(2026, 12, 1)), official("FB", date(2026, 12, 1))]
+        matched, unmatched = gmptoday.match([row], issues)
+        assert matched == []
+        assert unmatched[0][1].startswith("ambiguous")
+
+    def test_fetch_checks_robots_and_caches_per_day(self, tmp_path, monkeypatch):
+        import httpx
+
+        monkeypatch.setattr(gmptoday, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(gmptoday.time, "sleep", lambda _s: None)
+        calls = []
+
+        def handler(request):
+            calls.append(str(request.url))
+            if request.url.path == "/robots.txt":
+                return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+            return httpx.Response(200, json=FEED)
+
+        day = date(2026, 12, 18)
+        path = gmptoday.fetch_feed(day, transport=httpx.MockTransport(handler))
+        assert path == tmp_path / "snapshots" / "gmptoday" / "2026-12-18" / "accuracy.json"
+        assert len(calls) == 2
+        gmptoday.fetch_feed(day, transport=httpx.MockTransport(handler))
+        assert len(calls) == 2  # served from the day's cache
+
+    def test_fetch_refuses_when_robots_disallow(self, tmp_path, monkeypatch):
+        import httpx
+
+        monkeypatch.setattr(gmptoday, "DATA_DIR", tmp_path)
+        robots = "User-agent: *\nDisallow: /api/\n"
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, text=robots))
+        with pytest.raises(PermissionError):
+            gmptoday.fetch_feed(date(2026, 12, 18), transport=transport)
+
+    def test_main_writes_observations_and_keeps_curated_rows(self, tmp_path, capsys):
+        raw = tmp_path / "raw"
+        write(
+            raw / "nse_past_issues.csv",
+            PAST_HEADER + "\n" + "\n".join([
+                "Fixture Alpha Limited,Fresh Issue,Equity,100,FALPHA,24-NOV-2026,26-NOV-2026,x,01-DEC-2026",
+                "Fixture Beta & Sons Ltd,Fresh Issue,Equity,100,FBETA,25-NOV-2026,27-NOV-2026,x,02-DEC-2026",
+            ]) + "\n",
+        )  # fmt: skip
+        feed = tmp_path / "feed.json"
+        feed.write_text(__import__("json").dumps(FEED))
+        manual = write(tmp_path / "manual.csv", f"{OBS_HEADER}\nFALPHA,12.5,2026-11-30,date,IPO GMP Today,{URL},\n")
+        out = tmp_path / "gmp_observations_gmptoday.csv"
+        args = ["--feed", str(feed), "--raw-dir", str(raw), "--manual", str(manual), "--out", str(out)]
+        assert gmptoday.main(args) == 0
+        written, rejected = read_observations(out)
+        assert rejected == []
+        assert [(o.symbol, o.gmp_rupees) for o in written] == [("FBETA", 0.0)]
+        assert "kept from your curated file instead: 1" in capsys.readouterr().out

@@ -16,11 +16,12 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from ..analysis import implied_gain_pct
 from ..db import REAL_DIR, default_db_path, open_mode
 from ..models import IPO
 from ..sources.importer import apply_fetch
-from .evaluate import _coverage_lines, coverage, load_rows
-from .gmp_observations import read_observations
+from .evaluate import _coverage_lines, coverage, load_rows, projected_eligible
+from .gmp_observations import GMPObservation, RejectedRow, read_observations
 from .nse import (
     PAST_ISSUES_URL,
     REPORTS_URL,
@@ -41,6 +42,21 @@ def _load_opens(bhav_dir: Path) -> list[DailyOpen]:
     return opens
 
 
+def _default_gmp_files() -> list[Path]:
+    """Your curated file first, then any generated ones (gmp_observations_*.csv)."""
+    return [REAL_DIR / "gmp_observations.csv", *sorted(REAL_DIR.glob("gmp_observations_*.csv"))]
+
+
+def _load_observations(files: list[Path]) -> tuple[list[GMPObservation], list[RejectedRow]]:
+    observations: list[GMPObservation] = []
+    rejected: list[RejectedRow] = []
+    for f in files:
+        obs, rej = read_observations(f)
+        observations += obs
+        rejected += [RejectedRow(r.line, r.symbol, f"{f.name}: {r.reason}") for r in rej]
+    return observations, rejected
+
+
 def _print_findings(findings: list[Finding]) -> None:
     if not findings:
         print("Validation: no problems found.")
@@ -59,7 +75,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", choices=("pilot", "cohort"), required=True)
     parser.add_argument("--plan", action="store_true", help="List the selection and the files still needed.")
     parser.add_argument("--raw-dir", type=Path, default=REAL_DIR / "raw")
-    parser.add_argument("--gmp", type=Path, default=REAL_DIR / "gmp_observations.csv")
+    parser.add_argument(
+        "--gmp",
+        type=Path,
+        action="append",
+        help="GMP observation file (repeatable). Default: data/real/gmp_observations*.csv",
+    )
     parser.add_argument("--db", type=Path, default=default_db_path("real"))
     args = parser.parse_args(argv)
 
@@ -96,26 +117,53 @@ def main(argv: list[str] | None = None) -> int:
 
     opens = _load_opens(args.raw_dir / "nse_bhavcopy")
     have_dates = {d.trade_date for d in opens}
-    if args.plan:
-        for i in chosen:
-            print(f"  {i.listing_date}  {i.symbol:<14} {i.company}")
-        needed = sorted({i.listing_date for i in chosen})
-        missing = [d for d in needed if d not in have_dates]
-        print(f"CM bhavcopy needed for {len(needed)} listing date(s) from {REPORTS_URL}:")
-        for d in needed:
-            print(f"  {d}  {'have' if d in have_dates else 'MISSING'}")
-        print(f"{len(missing)} still to download into {args.raw_dir / 'nse_bhavcopy'}.")
-        print(
-            f"GMP: record observations for these symbols in {args.gmp}, "
-            "each by the end of the day before its listing date (IST)."
-        )
-        return 0
-
+    gmp_files = args.gmp or _default_gmp_files()
     try:
-        observations, rejected = read_observations(args.gmp)
+        observations, rejected = _load_observations(gmp_files)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if args.plan:
+        assembled, _ = assemble(chosen, opens, observations, rejected)
+        if len(chosen) <= 20:
+            for i in chosen:
+                print(f"  {i.listing_date}  {i.symbol:<14} {i.company}")
+        needed = sorted({i.listing_date for i in chosen})
+        missing = [d for d in needed if d not in have_dates]
+        print(f"CM bhavcopy needed for {len(needed)} listing date(s) from {REPORTS_URL}:")
+        if len(needed) <= 20:
+            for d in needed:
+                print(f"  {d}  {'have' if d in have_dates else 'MISSING'}")
+        print(f"{len(missing)} still to download into {args.raw_dir / 'nse_bhavcopy'}.")
+
+        with_gmp = [a for a in assembled if a.reference is not None and a.issue.issue_price]
+        eval_dates = sorted({a.issue.listing_date for a in with_gmp})
+        eval_missing = [d for d in eval_dates if d not in have_dates]
+        print(
+            f"For the evaluation only IPOs with a reference GMP matter: {len(with_gmp)} IPO(s) "
+            f"on {len(eval_dates)} listing date(s), {len(eval_missing)} of them still to download."
+        )
+        if eval_missing:
+            dates_file = args.raw_dir.parent / f"bhavcopy_dates_needed_{args.scope}.txt"
+            dates_file.write_text("".join(f"{d}\n" for d in eval_missing))
+            print(f"  those dates are listed in {dates_file}")
+        targets = [
+            (a.issue.listing_date, implied_gain_pct(a.reference.gmp_rupees, a.issue.issue_price))
+            for a in with_gmp
+        ]
+        print(
+            f"Projected eligible walk-forward comparisons once those prices are in: "
+            f"{projected_eligible(targets)} (planning estimate from GMP and listing order only, "
+            "not a result)."
+        )
+        print(
+            f"GMP: {len(chosen) - len(with_gmp)} IPO(s) have no usable reference GMP. Record "
+            "observations in data/real/gmp_observations.csv, each by the end of the day "
+            "before its listing date (IST)."
+        )
+        return 0
+
     assembled, findings = assemble(chosen, opens, observations, rejected)
     findings = [
         Finding("error", "duplicate_symbol", i.symbol, f"line {i.line} of {i.source_file} excluded")

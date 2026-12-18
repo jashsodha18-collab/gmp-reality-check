@@ -78,6 +78,12 @@ st.caption(
     f"{s.n_with_data} of {s.n} listed IPOs in this selection have both a pre-listing GMP "
     f"and a listing-{use} price. The rest are left out rather than filled in."
 )
+if s.n_with_data < MIN_COMPARABLES_FOR_ESTIMATE:
+    st.warning(
+        f"Small sample: only {s.n_with_data} IPOs have both values, fewer than "
+        f"{MIN_COMPARABLES_FOR_ESTIMATE}. The figures below are shown for transparency; "
+        "read them as anecdotes, not a pattern."
+    )
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric(

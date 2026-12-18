@@ -5,11 +5,11 @@ any IPO in scope was looked at. Changing them later means a new, dated revision.
 
 ## Status
 
-The repository holds **no real IPO data**, and Claude did not collect any. Every
-candidate source either prohibits automated collection or blocks automated
-clients (see [Sources](#sources-and-their-terms)). Collection is therefore a manual
-step: you download files that NSE offers for download, record GMP observations by
-hand, and the code in `gmp_check.real` parses, validates and evaluates them locally.
+The repository holds **no real IPO data**; it lives only in the gitignored
+`data/real/` and `data/snapshots/`. NSE prices come from files you download by hand
+(NSE prohibits automated collection). GMP comes from hand-recorded observations and
+from IPO GMP Today's CC BY 4.0 accuracy feed, the one source found that licenses
+this use (see [Sources](#sources-and-their-terms)).
 
 ## Exchange rule
 
@@ -109,7 +109,25 @@ Checked 2026-12-18. Terms can change; re-check before relying on this table.
 | Chittorgarh | GMP | robots.txt blocks AI agents by name | No |
 | [GMP IPO Watch](https://www.gmpipowatch.in/terms) | GMP | Terms (effective 8 Aug 2026) allow personal, non-commercial viewing and sharing; prohibit automated extraction and reproduction without written permission | No |
 | IPO Central | GMP | Refuses automated clients (HTTP 403); terms unread | No |
-| IPOWatch | GMP | robots.txt disallows its dated post paths and API; terms unread | No |
+| [IPOWatch](https://ipowatch.in/term-of-use) | GMP | Terms: "no part of the Site may be copied, reproduced … downloaded" | No |
+| [IPO GMP Today](https://gmptoday.in/terms/) | GMP | robots.txt welcomes AI assistants that cite sources (`Claude-User` allowed). Text and data mining of the site is reserved, but its terms say "You may reuse the published figures and the API sample under CC-BY-4.0, with a link to https://gmptoday.in"; the API page adds "Use it anywhere, including commercially" | **Yes**: `/api/accuracy.json` only, fetched at most once a day after a robots check, with attribution |
+| IPO GMP Today GitHub dataset | GMP before Aug 2026 | Stated CC BY 4.0 in its README, but rows have no observation date, and the history predates the site and comes from other trackers | No: timing can't be checked against the cutoff |
+| [ipoguru.in](https://www.ipoguru.in/terms-conditions), [indiaipo.in](https://www.indiaipo.in/terms-conditions), [ipomarket.in](https://www.ipomarket.in/terms), [stockezee.com](https://www.stockezee.com/terms) | GMP | robots.txt allows AI agents, but terms forbid copying, reproducing or scraping content without written permission | No |
+| ipogyani.com | GMP | No terms page; figures load from `/api/`, which robots.txt disallows for all agents | No |
+| ipoji.com | GMP | No restriction found, but its IPO pages show no GMP figure | No |
+
+Checked again on 2026-12-18 at about 18:30 IST, for the three pilot IPOs without
+a GMP (GUJVICTORY, MEHTAHITEC, MILEGEARS): none of the permitted sources has a
+dated observation by their cutoffs, so they stay missing. Figures for them do appear
+on sites whose terms forbid copying; those were not recorded.
+
+## Regulatory context
+
+On 23 Nov 2026 SEBI warned that grey-market premiums are unofficial and unregulated
+and said their publication may be discontinued. On 16 Dec 2026 it told exchanges,
+brokers and other regulated firms not to publish GMP or associate with sites that do
+(as summarised on IPO GMP Today's About page; read the circulars before deciding).
+Weigh this, as well as data licences, before showing real GMP on a public deployment.
 
 ## Redistribution
 
@@ -138,4 +156,21 @@ right licence (NSE) and written permission (GMP source).
 6. Evaluate: `python -m gmp_check.real.evaluate`
 7. In the app, choose **Real data** in the sidebar (or open `?data=real`).
 
-For the evaluation cohort, repeat steps 2 to 7 with `--scope cohort`.
+For the evaluation cohort, repeat steps 2 to 7 with `--scope cohort`. Before step 5,
+`python -m gmp_check.real.gmptoday` writes `data/real/gmp_observations_gmptoday.csv`
+from the licensed feed; rows in your own `gmp_observations.csv` take precedence.
+
+## Expansion status (2026-12-18)
+
+- **Pilot:** 10 of 10 official issue prices and opens; 7 of 10 reference GMPs
+  (2 zero); 0 eligible comparisons, as expected with at most 9 earlier IPOs.
+- **Cohort:** 222 IPOs. The licensed feed gives a reference GMP for 72 of them
+  (main-board listings from 17 Aug to 17 Dec 2026); the other 150 have none from a
+  permitted source.
+- **Prices needed for the evaluation:** only listing dates of IPOs with a reference
+  GMP matter: 43 dates, of which 40 are still to download
+  (`data/real/bhavcopy_dates_needed_cohort.txt`).
+- **Projection:** with those prices, about 36 IPOs would have 10 or more earlier
+  comparables (from GMP and listing order only; not a result).
+- **GMP before August 2026** would need a source that licenses it, for example
+  written permission from one of the trackers above, or a licensed data provider.

@@ -83,8 +83,9 @@ def mode_banner(mode: Mode, df: pd.DataFrame) -> None:
         st.stop()
     st.info(
         f"**Real data: {len(df)} IPOs.** Issue terms and listing-day opens from NSE "
-        "official files; GMP from hand-recorded, attributed observations. Local "
-        "research copy, not for redistribution."
+        "official files. GMP from attributed observations, including IPO GMP Today's "
+        "CC BY 4.0 feed (data: [gmptoday.in](https://gmptoday.in)). Local research "
+        "copy, not for redistribution."
     )
 
 
