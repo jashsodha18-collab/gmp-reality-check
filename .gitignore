@@ -23,5 +23,6 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+.claude/
 
 .streamlit/secrets.toml
