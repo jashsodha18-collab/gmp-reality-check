@@ -128,6 +128,30 @@ def coverage(rows: list[RealRow]) -> Coverage:
     )
 
 
+def projected_eligible(
+    targets: list[tuple[date, float]],
+    k: int = 20,
+    distance_cutoff: float = 2.0,
+    min_n: int = MIN_COMPARABLES_FOR_ESTIMATE,
+) -> int:
+    """How many targets would have enough earlier comparables once every listing price is in.
+
+    ``targets`` are (listing date, implied GMP %) for one segment. Only listing order and
+    the GMP-only distance are used, never an outcome, so this is a planning projection,
+    not a result.
+    """
+    eligible = 0
+    for day, implied in targets:
+        earlier = sum(
+            1
+            for other_day, other in targets
+            if other_day < day and abs(implied - other) / 5.0 <= distance_cutoff
+        )
+        if min(earlier, k) >= min_n:
+            eligible += 1
+    return eligible
+
+
 @dataclass(frozen=True)
 class CohortEvaluation:
     coverage: Coverage

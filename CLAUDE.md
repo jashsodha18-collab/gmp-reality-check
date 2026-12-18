@@ -63,8 +63,9 @@ distance = sqrt( ((Δg) / 5)^2 + ((Δ log1p(s)) / log1p(5))^2 )
 - Fake data (seed, fixtures) uses obviously fictional company names (`Demo <Sector> 042`, `Fixture Alpha Ltd`), never names that could belong to a real company.
 - Language stays **descriptive** ("historically, GMP overstated listing gains by X points"). No buy / sell / avoid / "should you invest" copy anywhere.
 - Every GMP snapshot, subscription record and listing carries `source` and `captured_at` for provenance.
-- Respect each source's terms. As checked on 2026-12-18, NSE prohibits automated collection, BSE and IPO Central block automated clients, and the GMP sites prohibit scraping or copying (details in `docs/REAL_DATA.md`). So **nothing in this project fetches from them**: official files are downloaded by hand and GMP is recorded by hand.
-- If a source ever permits automated access: respect `robots.txt`, rate-limit to **1 request / second**, send a tool-only User-Agent (no personal details), cache responses, and keep raw pages under `data/snapshots/{source}/{date}/` (gitignored).
+- Respect each source's terms. As checked on 2026-12-18, NSE prohibits automated collection, BSE and IPO Central block automated clients, and most GMP sites forbid scraping or copying (details in `docs/REAL_DATA.md`). Nothing fetches from them: NSE files are downloaded by hand and GMP is recorded by hand.
+- The one automated source is **IPO GMP Today's CC BY 4.0 accuracy feed** (`gmp_check.real.gmptoday`): `/api/accuracy.json` only, at most once per IST day, after a `robots.txt` check, 1 request / second, tool-only User-Agent (no personal details), cached under `data/snapshots/gmptoday/{date}/` (gitignored), attributed "data: https://gmptoday.in". Any new automated source needs the same checks and a terms review first.
+- Never infer a GMP from a listing price, and never record figures from a source whose terms forbid copying, even if they appear in search results.
 - The import pilot checks the pipeline only; no accuracy claims come from it. With fewer than 10 eligible IPOs, report that instead of relaxing a rule.
 - Disclaimer banner on every Streamlit page: "Educational / analytical tool. Not investment advice. GMP is an unofficial, unregulated price that can change within hours."
 
