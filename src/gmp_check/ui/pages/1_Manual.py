@@ -70,12 +70,10 @@ implied = implied_gain_pct(gmp_value, issue_price)
 st.divider()
 st.subheader(name.strip() or "This IPO")
 if gmp_low is not None:
-    c1, c2 = st.columns(2)
-    c1.metric("Implied gain (midpoint)", fmt_pct(implied))
-    c2.metric(
-        "Implied range",
-        f"{fmt_pct(implied_gain_pct(gmp_low, issue_price))} to "
-        f"{fmt_pct(implied_gain_pct(gmp_high, issue_price))}",
+    st.metric("Implied gain (midpoint)", fmt_pct(implied))
+    st.markdown(
+        f"**Implied range:** {fmt_pct(implied_gain_pct(gmp_low, issue_price))} to "
+        f"{fmt_pct(implied_gain_pct(gmp_high, issue_price))}"
     )
 else:
     st.metric("Implied gain", fmt_pct(implied))

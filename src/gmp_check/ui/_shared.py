@@ -319,7 +319,7 @@ def render_reality_section(
         )
     else:
         s = est.summary
-        m1, m2, m3 = st.columns(3)
+        m1, m2 = st.columns(2)
         m1.metric("Implied by GMP", fmt_pct(implied))
         m2.metric(
             "Reality-adjusted median",
@@ -327,7 +327,8 @@ def render_reality_section(
             delta=f"{est.median - implied:+.1f} pp vs GMP",
             delta_color="off",
         )
-        m3.metric("Middle 50% of comparables", f"{fmt_pct(est.p25)} to {fmt_pct(est.p75)}")
+        # A range is too long for a metric tile, which truncates it on narrow screens.
+        st.markdown(f"**Middle 50% of comparables:** {fmt_pct(est.p25)} to {fmt_pct(est.p75)}")
         st.caption(
             f"Among these {s.n_with_data} IPOs: {describe_bias(s.median_error)} "
             f"GMP pointed the right direction {fmt_share(s.hit_rate)} of the time "
