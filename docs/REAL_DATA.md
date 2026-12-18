@@ -45,6 +45,22 @@ IPOs stay in the pilot and the cohort whatever their GMP coverage. Missing GMP i
 reported, never filled. The rule is applied by code (`gmp_check.real.selection`) to
 the official file, not by hand.
 
+### Revision 2: 2026-12-18, about 17:20 IST, before any GMP was viewed
+
+The downloaded NSE file (`IPO-PastIssue-01-01-2025-to-17-12-2026.csv`) showed that
+its *Issue Description* field gives the issue's makeup (*Fresh Issue*, *Offer for
+sale*, both, *Issue Withdrawn*), not "IPO" versus "further public offer". The
+"initial public offer" test above is therefore applied as: exclude descriptions
+that name a further public offer, FPO or rights issue (none in this file).
+
+- Rows that are not issues themselves, such as a "Special Withdrawal Option"
+  window, have no listing date and drop out under the existing rule.
+- If a symbol would be kept twice, the later row is excluded and flagged.
+- **Known limitation:** an FPO by a company that listed before 2025 can't be
+  recognised from this file. Check the pilot list by eye.
+
+Nothing else in the rule changes.
+
 ## GMP observations
 
 - **Unit:** INR per share. Zero is a real observation, kept distinct from missing.
@@ -104,8 +120,9 @@ right licence (NSE) and written permission (GMP source).
 ## Running the pilot
 
 1. Download the NSE Past Issues CSV (security type *All* or *Equity*, a date range
-   covering 2025-01-01 to 2026-12-17) and save it as
-   `data/real/raw/nse_past_issues.csv`.
+   covering 2025-01-01 to 2026-12-17) and save it unchanged in `data/real/raw/`.
+   NSE names it like `IPO-PastIssue-01-01-2025-to-17-12-2026.csv`; keep one such
+   file there. Its name and file time are recorded with every issue price.
 2. Print what else is needed:
    `python -m gmp_check.real.build --scope pilot --plan`
    It lists the pilot IPOs and the listing dates whose bhavcopy files you need.

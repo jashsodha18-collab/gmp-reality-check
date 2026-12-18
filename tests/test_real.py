@@ -25,6 +25,7 @@ from gmp_check.real.gmp_observations import GMPObservation, RejectedRow, read_ob
 from gmp_check.real.nse import (
     DailyOpen,
     OfficialIssue,
+    find_past_issues,
     parse_nse_date,
     parse_price,
     read_bhavcopy,
@@ -383,6 +384,21 @@ class TestBuild:
     def test_missing_past_issues_file(self, tmp_path, capsys):
         assert build.main(["--scope", "pilot", "--raw-dir", str(tmp_path)]) == 1
         assert "Download it by hand" in capsys.readouterr().err
+
+    def test_finds_nse_named_file_and_records_its_time(self, tmp_path):
+        raw = tmp_path / "raw"
+        path = write(raw / "IPO-PastIssue-01-01-2025-to-17-12-2026.csv", PAST_HEADER + "\n" + past_line("FXTA", date(2026, 12, 1)) + "\n")
+        assert find_past_issues(raw) == path
+        [issue] = read_past_issues(path)
+        assert issue.source_file.startswith("IPO-PastIssue-01-01-2025-to-17-12-2026.csv (file time ")
+        assert issue.source_file.endswith(" IST)")
+
+    def test_several_past_issues_files_is_an_error(self, tmp_path):
+        raw = tmp_path / "raw"
+        write(raw / "IPO-PastIssue-a.csv", PAST_HEADER + "\n")
+        write(raw / "nse_past_issues.csv", PAST_HEADER + "\n")
+        with pytest.raises(ValueError, match="keep exactly one"):
+            find_past_issues(raw)
 
 
 def real_row(i, listing, gmp=20.0, open_=115.0, status="ok", price=100.0) -> RealRow:

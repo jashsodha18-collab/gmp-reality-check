@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from ..clock import IST
+
 PAST_ISSUES_URL = "https://www.nseindia.com/market-data/all-upcoming-issues-ipo"
 REPORTS_URL = "https://www.nseindia.com/all-reports"
 
@@ -67,9 +69,25 @@ _PAST_ISSUE_COLUMNS = {
 }
 
 
+def find_past_issues(raw_dir: Path) -> Path | None:
+    """NSE's Past Issues CSV in raw_dir: NSE's own name (IPO-PastIssue-*.csv) or nse_past_issues.csv."""
+    candidates = sorted(Path(raw_dir).glob("IPO-PastIssue-*.csv"))
+    named = Path(raw_dir) / "nse_past_issues.csv"
+    if named.exists():
+        candidates.append(named)
+    if len(candidates) > 1:
+        raise ValueError(
+            f"{len(candidates)} Past Issues files in {raw_dir}: "
+            f"{[c.name for c in candidates]}; keep exactly one"
+        )
+    return candidates[0] if candidates else None
+
+
 def read_past_issues(path: Path) -> list[OfficialIssue]:
     """Parse NSE's Past Issues CSV (Past Issues tab, 'Download (.csv)')."""
     path = Path(path)
+    file_time = datetime.fromtimestamp(path.stat().st_mtime, IST)
+    source_label = f"{path.name} (file time {file_time:%Y-%m-%d %H:%M} IST)"
     rows = list(csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig"))))
     if not rows:
         raise ValueError(f"{path.name}: empty file")
@@ -99,7 +117,7 @@ def read_past_issues(path: Path) -> list[OfficialIssue]:
                 listing_date=parse_nse_date(cell("listing_date")),
                 issue_start=parse_nse_date(cell("issue_start")),
                 issue_end=parse_nse_date(cell("issue_end")),
-                source_file=path.name,
+                source_file=source_label,
                 line=line,
             )
         )
