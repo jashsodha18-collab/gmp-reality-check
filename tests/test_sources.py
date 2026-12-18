@@ -73,12 +73,12 @@ class TestCSVSource:
         assert len(result.subscriptions) == 3
         assert len(result.listings) == 3
 
-        alpha = next(i for i in result.ipos if i.name.startswith("Alpha"))
+        alpha = next(i for i in result.ipos if i.name == "Fixture Alpha Ltd")
         assert alpha.segment == "Mainboard"
         assert alpha.issue_price == 320
         assert alpha.listing_date == date(2024, 9, 17)
 
-        delta = next(i for i in result.ipos if i.name.startswith("Delta"))
+        delta = next(i for i in result.ipos if i.name == "Fixture Delta Ltd")
         assert delta.listing_date is None
 
     def test_missing_required_column(self, tmp_path):
@@ -195,7 +195,7 @@ class TestImporter:
     def test_update_fills_missing_fields_only(self, session, tmp_path):
         # Initial: Alpha with issue_size_cr=850.5
         apply_fetch(session, CSVSource(FIXTURE).fetch())
-        before = session.query(IPO).filter(IPO.name == "Alpha Technologies Ltd").one()
+        before = session.query(IPO).filter(IPO.name == "Fixture Alpha Ltd").one()
         assert before.issue_size_cr == 850.5
         assert before.exchange == "NSE"
 
@@ -204,11 +204,11 @@ class TestImporter:
             tmp_path,
             """
             name,segment,issue_price,listing_date,issue_size_cr,exchange
-            Alpha Technologies Ltd,Mainboard,320,2024-09-17,,BSE
+            Fixture Alpha Ltd,Mainboard,320,2024-09-17,,BSE
             """,
         )
         apply_fetch(session, CSVSource(path).fetch())
-        after = session.query(IPO).filter(IPO.name == "Alpha Technologies Ltd").one()
+        after = session.query(IPO).filter(IPO.name == "Fixture Alpha Ltd").one()
         assert after.issue_size_cr == 850.5   # preserved (new was None)
         assert after.exchange == "BSE"        # overwritten
 
@@ -259,6 +259,6 @@ class TestImporter:
     def test_listing_optional(self, session):
         result = CSVSource(FIXTURE).fetch()
         apply_fetch(session, result)
-        delta = session.query(IPO).filter(IPO.name == "Delta Biotech Ltd").one()
+        delta = session.query(IPO).filter(IPO.name == "Fixture Delta Ltd").one()
         assert delta.listing is None
         assert delta.gmp_snapshots == []

@@ -1,6 +1,7 @@
 """Deterministic fake IPO seed data for development and the demo deployment."""
 from __future__ import annotations
 
+import itertools
 import random
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -12,13 +13,7 @@ from .clock import now_ist
 from .db import get_engine, get_session_factory, init_db
 from .models import IPO, GMPSnapshot, Listing, Subscription
 
-COMPANY_WORDS_A = [
-    "Bharat", "Indus", "Sagar", "Ajanta", "Chakra", "Nilgiri", "Vayu", "Agni",
-    "Prithvi", "Kanchan", "Kesari", "Mahanadi", "Rudra", "Shakti", "Trishul",
-    "Vijay", "Nirmala", "Vedanta", "Sampurna", "Suryoday", "Anand", "Amrit",
-    "Mayur", "Pushpak", "Garuda", "Varun", "Mithila", "Konark",
-]
-COMPANY_WORDS_B = [
+SECTORS = [
     "Industries", "Technologies", "Pharma", "Logistics", "Chemicals", "Housing",
     "Infratech", "Microfinance", "Capital", "Agro", "Foods", "Energy", "Metals",
     "Realty", "Textiles", "Electronics", "Auto", "Biosciences", "Wellness",
@@ -48,15 +43,9 @@ class SeedRow:
     listing_close: float | None = None
 
 
-def _make_name(rng: random.Random, used: set[str]) -> str:
-    for _ in range(80):
-        name = f"{rng.choice(COMPANY_WORDS_A)} {rng.choice(COMPANY_WORDS_B)} Ltd"
-        if name not in used:
-            used.add(name)
-            return name
-    name = f"Fake IPO {len(used) + 1} Ltd"
-    used.add(name)
-    return name
+def _demo_name(rng: random.Random, serial: int) -> str:
+    # Obviously fictional, so fake figures on a public page can't be pinned on a real company.
+    return f"Demo {rng.choice(SECTORS)} {serial:03d}"
 
 
 def _issue_terms(rng: random.Random, segment: str) -> tuple[float, float]:
@@ -110,11 +99,11 @@ def generate_rows(
     """
     rng = random.Random(seed)
     rows: list[SeedRow] = []
-    used_names: set[str] = set()
+    serials = itertools.count(1)
     midnight = datetime.combine(as_of, time(0))
 
     for _ in range(n_upcoming):
-        name = _make_name(rng, used_names)
+        name = _demo_name(rng, next(serials))
         segment = "Mainboard" if rng.random() < 0.7 else "SME"
         issue_price, size_cr = _issue_terms(rng, segment)
         open_dt = as_of - timedelta(days=rng.randint(1, 3))
@@ -147,7 +136,7 @@ def generate_rows(
 
     for segment, count in [("Mainboard", n_mainboard), ("SME", n_sme)]:
         for _ in range(count):
-            name = _make_name(rng, used_names)
+            name = _demo_name(rng, next(serials))
             issue_price, size_cr = _issue_terms(rng, segment)
             listing_dt = as_of - timedelta(days=rng.randint(30, 5 * 365))
             close_dt = listing_dt - timedelta(days=rng.randint(3, 6))

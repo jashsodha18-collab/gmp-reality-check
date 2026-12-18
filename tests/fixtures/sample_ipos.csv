@@ -1,5 +1,5 @@
 name,segment,exchange,issue_price,issue_size_cr,open_date,close_date,listing_date,gmp_rupees,gmp_captured_at,qib_x,nii_x,retail_x,total_x,listing_open,listing_close,source
-Alpha Technologies Ltd,Mainboard,NSE,320,850.5,2024-09-10,2024-09-12,2024-09-17,80,2024-09-12 18:00:00,45.2,28.1,12.3,28.5,395.5,410.75,csv:sample
-Beta Housing Finance Ltd,Mainboard,BSE,180,420.3,2024-10-05,2024-10-07,2024-10-11,22,2024-10-07 18:00:00,8.1,4.2,2.8,5.1,195.5,192.0,csv:sample
-Gamma Chemicals Ltd,SME,NSE,95,32.0,2024-11-14,2024-11-18,2024-11-22,15,2024-11-18 18:00:00,42.0,30.0,8.0,25.0,108.5,105.5,csv:sample
-Delta Biotech Ltd,Mainboard,NSE,420,1200.0,2024-12-02,2024-12-04,,,,,,,,,csv:sample
+Fixture Alpha Ltd,Mainboard,NSE,320,850.5,2024-09-10,2024-09-12,2024-09-17,80,2024-09-12 18:00:00,45.2,28.1,12.3,28.5,395.5,410.75,csv:sample
+Fixture Beta Ltd,Mainboard,BSE,180,420.3,2024-10-05,2024-10-07,2024-10-11,22,2024-10-07 18:00:00,8.1,4.2,2.8,5.1,195.5,192.0,csv:sample
+Fixture Gamma Ltd,SME,NSE,95,32.0,2024-11-14,2024-11-18,2024-11-22,15,2024-11-18 18:00:00,42.0,30.0,8.0,25.0,108.5,105.5,csv:sample
+Fixture Delta Ltd,Mainboard,NSE,420,1200.0,2024-12-02,2024-12-04,,,,,,,,,csv:sample
