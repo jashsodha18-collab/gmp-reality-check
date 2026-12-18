@@ -21,7 +21,14 @@ from ..models import IPO
 from ..sources.importer import apply_fetch
 from .evaluate import _coverage_lines, coverage, load_rows
 from .gmp_observations import read_observations
-from .nse import PAST_ISSUES_URL, REPORTS_URL, DailyOpen, read_bhavcopy, read_past_issues
+from .nse import (
+    PAST_ISSUES_URL,
+    REPORTS_URL,
+    DailyOpen,
+    find_past_issues,
+    read_bhavcopy,
+    read_past_issues,
+)
 from .selection import COHORT_START, COMPLETED_BY, PILOT_SIZE, select
 from .validate import Finding, assemble, to_fetch_result
 
@@ -56,15 +63,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=default_db_path("real"))
     args = parser.parse_args(argv)
 
-    past_issues = args.raw_dir / "nse_past_issues.csv"
-    if not past_issues.exists():
-        print(
-            f"Missing {past_issues}.\nDownload it by hand from {PAST_ISSUES_URL} "
-            "(Past Issues tab, Download (.csv)). See docs/REAL_DATA.md.",
-            file=sys.stderr,
-        )
-        return 1
     try:
+        past_issues = find_past_issues(args.raw_dir)
+        if past_issues is None:
+            print(
+                f"No NSE Past Issues CSV in {args.raw_dir}.\nDownload it by hand from "
+                f"{PAST_ISSUES_URL} (Past Issues tab, Download (.csv)) and save it there "
+                "unchanged. See docs/REAL_DATA.md.",
+                file=sys.stderr,
+            )
+            return 1
         issues = read_past_issues(past_issues)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
