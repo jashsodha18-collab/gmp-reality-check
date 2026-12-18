@@ -215,6 +215,17 @@ class TestObservations:
         assert "no source name" in reasons["FXTD"]
         assert "no source URL" in reasons["FXTE"]
 
+    def test_placeholder_rows_are_not_yet_recorded(self, tmp_path):
+        path = write(
+            tmp_path / "gmp.csv",
+            f"""
+            {OBS_HEADER}
+            FXTA,,,,,,cutoff: end of 2026-12-10 IST
+            FXTB,,,,,,
+            """,
+        )
+        assert read_observations(path) == ([], [])
+
     def test_missing_file_means_no_observations(self, tmp_path):
         assert read_observations(tmp_path / "none.csv") == ([], [])
 
