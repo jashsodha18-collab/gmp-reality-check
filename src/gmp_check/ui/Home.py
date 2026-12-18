@@ -84,8 +84,13 @@ if has_listed:
         if pd.notna(ipo["listing_close"])
         else ""
     )
+    via = (
+        " (NSE's open via IPO GMP Today, verified source)"
+        if str(na_to_none(ipo["listing_source"]) or "").startswith("secondary:")
+        else ""
+    )
     st.markdown(
-        f"**Listing day:** opened {fmt_rupees(ipo['listing_open'])} "
+        f"**Listing day:** opened {fmt_rupees(ipo['listing_open'])}{via} "
         f"({fmt_pct(ipo['actual_open_pct'])}){close_part}. "
         f"Error vs GMP at open: {fmt_pp(ipo['error_open_pts'])}."
     )

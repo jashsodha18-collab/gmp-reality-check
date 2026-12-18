@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -30,6 +30,7 @@ class RealRow:
     row: IPORow
     ticker: str
     gmp_status: str
+    open_kind: str | None = None  # "official" (NSE file) or "secondary" (rule revision 3)
 
 
 def load_rows(session: Session) -> list[RealRow]:
@@ -54,6 +55,13 @@ def load_rows(session: Session) -> list[RealRow]:
                 ),
                 ticker=ipo.ticker or "",
                 gmp_status=status,
+                open_kind=(
+                    None
+                    if ipo.listing is None
+                    else "secondary"
+                    if (ipo.listing.source or "").startswith("secondary:")
+                    else "official"
+                ),
             )
         )
     return rows
@@ -90,6 +98,7 @@ class Coverage:
     last_listing: date | None
     issue_price: int
     listing_open: int
+    open_secondary: int  # of listing_open, how many came from the verified secondary source
     gmp_ok: int  # non-zero reference GMP
     gmp_zero: int
     gmp_missing: int
@@ -113,6 +122,7 @@ def coverage(rows: list[RealRow]) -> Coverage:
         last_listing=max(dates) if dates else None,
         issue_price=sum(1 for r in rows if r.row.issue_price is not None),
         listing_open=sum(1 for r in rows if r.row.listing_open is not None),
+        open_secondary=sum(1 for r in rows if r.open_kind == "secondary"),
         gmp_ok=count("ok"),
         gmp_zero=count("zero"),
         gmp_missing=count("missing"),
@@ -167,9 +177,14 @@ def evaluate(rows: list[RealRow]) -> CohortEvaluation:
 
 
 def _coverage_lines(c: Coverage) -> list[str]:
+    split = (
+        f" ({c.listing_open - c.open_secondary} from NSE files, {c.open_secondary} verified secondary)"
+        if c.open_secondary
+        else ""
+    )
     return [
         f"  IPOs: {c.n}, listed {c.first_listing} to {c.last_listing}",
-        f"  final issue price: {c.issue_price}/{c.n}   listing-day open: {c.listing_open}/{c.n}",
+        f"  final issue price: {c.issue_price}/{c.n}   listing-day open: {c.listing_open}/{c.n}{split}",
         f"  reference GMP: {c.gmp_reference}/{c.n} (of which zero: {c.gmp_zero})",
         f"  GMP missing: {c.gmp_missing}   only after cutoff: {c.gmp_after_cutoff_only}"
         f"   unverifiable (conflicting): {c.gmp_conflict}",
@@ -189,32 +204,53 @@ def format_report(rows: list[RealRow]) -> str:
     lines += ["  The pilot checks the import. No accuracy claim is made from it.", ""]
 
     cohort = cohort_rows(rows)
-    result = evaluate(cohort)
-    bt = result.backtest
     lines.append(f"Evaluation cohort ({COHORT_START} to {COMPLETED_BY}):")
-    lines += _coverage_lines(result.coverage)
-    lines.append(
-        f"  eligible (>= {MIN_COMPARABLES_FOR_ESTIMATE} earlier comparables): {bt.n_evaluated}"
-        f"   skipped for too few comparables: {bt.n_skipped}"
-    )
+    lines += _coverage_lines(coverage(cohort))
+    if any(r.open_kind == "secondary" for r in cohort):
+        lines.append("  With NSE files only:")
+        lines += _comparison_lines(evaluate(official_only(cohort)), "    ")
+        lines.append("  Including verified secondary opens (rule revision 3):")
+        lines += _comparison_lines(evaluate(cohort), "    ")
+    else:
+        lines += _comparison_lines(evaluate(cohort), "  ")
+    return "\n".join(lines)
+
+
+def official_only(rows: list[RealRow]) -> list[RealRow]:
+    """The same rows with every secondary open removed, as if only NSE files were held."""
+    return [
+        replace(r, row=replace(r.row, listing_open=None, listing_close=None), open_kind=None)
+        if r.open_kind == "secondary"
+        else r
+        for r in rows
+    ]
+
+
+def _comparison_lines(result: CohortEvaluation, indent: str) -> list[str]:
+    bt = result.backtest
+    lines = [
+        f"{indent}eligible (>= {MIN_COMPARABLES_FOR_ESTIMATE} earlier comparables): "
+        f"{bt.n_evaluated}   skipped for too few comparables: {bt.n_skipped}"
+    ]
     if not result.comparable:
         lines.append(
-            f"  Too few eligible IPOs to compare the model with GMP-only "
+            f"{indent}Too few eligible IPOs to compare the model with GMP-only "
             f"(need {MIN_COMPARABLES_FOR_ESTIMATE}, have {bt.n_evaluated}). "
             "No rule was relaxed and no edge is claimed."
         )
-    else:
-        diff = bt.mean_abs_error_adjusted - bt.mean_abs_error_raw
-        lines += [
-            f"  On the same {bt.n_evaluated} eligible IPOs (listing-day open):",
-            f"    mean absolute error, GMP-only: {bt.mean_abs_error_raw:.2f} pp",
-            f"    mean absolute error, model:    {bt.mean_abs_error_adjusted:.2f} pp ({diff:+.2f} pp)",
-            f"    model closer: {bt.n_model_closer}   GMP-only closer: {bt.n_gmp_closer}"
-            f"   tied: {bt.n_tied}",
-            f"    actual inside the model's middle-50% range: {bt.iqr_coverage:.0%}",
-            "  Descriptive only: one cohort, no significance test, not a forecast.",
-        ]
-    return "\n".join(lines)
+        return lines
+    diff = bt.mean_abs_error_adjusted - bt.mean_abs_error_raw
+    return lines + [
+        f"{indent}On the same {bt.n_evaluated} eligible IPOs (listing-day open):",
+        f"{indent}  mean absolute error, GMP-only: {bt.mean_abs_error_raw:.2f} pp",
+        f"{indent}  mean absolute error, model:    {bt.mean_abs_error_adjusted:.2f} pp ({diff:+.2f} pp)",
+        f"{indent}  median absolute error, GMP-only {bt.median_abs_error_raw:.2f} pp, "
+        f"model {bt.median_abs_error_adjusted:.2f} pp",
+        f"{indent}  model closer: {bt.n_model_closer}   GMP-only closer: {bt.n_gmp_closer}"
+        f"   tied: {bt.n_tied}",
+        f"{indent}  actual inside the model's middle-50% range: {bt.iqr_coverage:.0%}",
+        f"{indent}Descriptive only: one cohort, no significance test, not a forecast.",
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:

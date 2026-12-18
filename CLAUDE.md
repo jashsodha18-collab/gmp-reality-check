@@ -28,7 +28,7 @@ An educational tool that compares Indian IPO grey-market premiums (GMP) with act
 
 ## Data modes
 - **Demo** (`data/demo.db`): synthetic seed data only, auto-seeded on first boot, labelled "Demo (synthetic)" everywhere.
-- **Real** (`data/real/real.db`): built only by `gmp_check.real.build` from official NSE files and hand-recorded GMP observations. Never seeded.
+- **Real** (`data/real/real.db`): built only by `gmp_check.real.build` from official NSE files and attributed GMP observations. Never seeded. With `--secondary-opens` (rule revision 3), a listing-day open missing from NSE's files may come from a licensed source that republishes NSE's open, only while it agrees with NSE's files on every overlap (at least 5); such rows are tagged `secondary:` and every report shows results with NSE files only and with secondary opens.
 - Each database is stamped with its mode (`meta` table). `init_db` refuses the wrong mode, `seed_db` refuses Real, and the importer refuses any record tagged synthetic (`seed:`, `fixture:`) in Real. Never mix the two or use synthetic rows to fill real gaps.
 - The UI's sidebar switch (`?data=real|demo`) reads one database at a time.
 - `data/real/` is gitignored: its contents can't be redistributed. Never commit it or show it on a public deployment without the right licences.

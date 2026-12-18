@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 from ..analysis import implied_gain_pct
-from ..db import REAL_DIR, default_db_path, open_mode
+from ..db import DATA_DIR, REAL_DIR, default_db_path, open_mode
 from ..models import IPO
 from ..sources.importer import apply_fetch
 from .evaluate import _coverage_lines, coverage, load_rows, projected_eligible
@@ -30,6 +30,7 @@ from .nse import (
     read_bhavcopy,
     read_past_issues,
 )
+from .secondary import cross_check, from_gmptoday, latest_feed
 from .selection import COHORT_START, COMPLETED_BY, PILOT_SIZE, select
 from .validate import Finding, assemble, to_fetch_result
 
@@ -74,6 +75,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the Real database from local files.")
     parser.add_argument("--scope", choices=("pilot", "cohort"), required=True)
     parser.add_argument("--plan", action="store_true", help="List the selection and the files still needed.")
+    parser.add_argument(
+        "--secondary-opens",
+        action="store_true",
+        help="Fill missing NSE opens from the verified secondary source (rule revision 3).",
+    )
+    parser.add_argument("--secondary-feed", type=Path, help="Feed file to use (default: latest cached).")
     parser.add_argument("--raw-dir", type=Path, default=REAL_DIR / "raw")
     parser.add_argument(
         "--gmp",
@@ -170,6 +177,30 @@ def main(argv: list[str] | None = None) -> int:
         for i, reason in sel.excluded
         if reason.startswith("duplicate")
     ] + findings
+
+    if args.secondary_opens:
+        feed = args.secondary_feed or latest_feed(DATA_DIR / "snapshots" / "gmptoday")
+        if feed is None or not feed.exists():
+            print("error: no cached feed; run python -m gmp_check.real.gmptoday first", file=sys.stderr)
+            return 1
+        secondary, notes = from_gmptoday(feed, [i for i in issues if i.listing_date])
+        check = cross_check(secondary, opens)
+        print(f"Secondary opens from {feed}: {check.summary()}.")
+        findings += [Finding("warning", "secondary_issue_mismatch", None, n) for n in notes]
+        findings += [
+            Finding("error", "secondary_open_mismatch", sym, f"source open {o} vs NSE {nse}")
+            for sym, o, nse in check.disagreed
+        ]
+        if check.usable:
+            by_key = {(s.listing_date, s.symbol): s for s in secondary}
+            used = 0
+            for a in assembled:
+                if a.listing_open is None and (s := by_key.get((a.issue.listing_date, a.issue.symbol))):
+                    a.secondary_open = s
+                    used += 1
+            findings.append(
+                Finding("info", "secondary_opens_used", None, f"{used} open(s) taken from the verified secondary source")
+            )
     _print_findings(findings)
 
     # Build into a side file and swap it in, so a failed build leaves the old database intact.

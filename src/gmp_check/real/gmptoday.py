@@ -74,6 +74,8 @@ class FeedRow:
     gmp_max: float | None
     trackers: int | None
     read_on: date | None
+    issue: float | None = None
+    open: float | None = None  # NSE's listing-day opening price, as the feed states
 
 
 def _num(value) -> float | None:
@@ -99,6 +101,8 @@ def read_feed(path: Path) -> tuple[list[FeedRow], dict]:
             gmp_max=_num(r.get("gmp_max")),
             trackers=int(r["n"]) if r.get("n") not in (None, "") else None,
             read_on=_day(r.get("read_on")),
+            issue=_num(r.get("issue")),
+            open=_num(r.get("open")),
         )
         for r in data.get("rows", [])
     ]

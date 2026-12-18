@@ -29,6 +29,7 @@ The sidebar switch picks one database at a time; they are never mixed.
 python -m gmp_check.real.gmptoday                     # GMP from IPO GMP Today's CC BY 4.0 feed
 python -m gmp_check.real.build --scope cohort --plan  # what is selected, which price files matter
 python -m gmp_check.real.build --scope cohort         # validate and rebuild the Real database
+python -m gmp_check.real.build --scope cohort --secondary-opens   # also fill missing opens from a verified source
 python -m gmp_check.real.evaluate                     # coverage, then model vs GMP-only
 ```
 
