@@ -201,7 +201,13 @@ from the licensed feed; rows in your own `gmp_observations.csv` take precedence.
   model for 12, 2 tied; the actual open fell inside the model's middle-50% range
   64% of the time. **The model showed no edge over GMP alone on this cohort.**
   Descriptive only: one cohort, no significance test.
-- **To make every open official,** download the 40 files listed in
+- **Spot-check (about 19:00 IST):** NSE's files for 28 Aug, 30 Sep, 5 Oct and
+  23 Oct 2026 confirmed the four largest secondary listing gains exactly, to the
+  paisa. The cross-check now covers 26 of 26 overlapping IPOs with no disagreement. Opens: 23 from NSE files,
+  54 verified secondary. With NSE files only, 1 IPO is eligible; the comparison
+  with secondary opens is unchanged, because the official opens equal the
+  secondary ones.
+- **To make every open official,** download the 36 remaining files listed in
   `data/real/bhavcopy_dates_needed_cohort.txt` and rebuild; NSE's files then replace
   the secondary opens and any disagreement is reported.
 - **GMP before August 2026** would need a source that licenses it, for example
