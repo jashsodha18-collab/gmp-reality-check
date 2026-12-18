@@ -15,13 +15,18 @@ class IPORecord:
     name: str
     segment: str  # "Mainboard" or "SME"
     exchange: str
-    issue_price: float
+    issue_price: float | None
     issue_price_low: float | None = None
     issue_price_high: float | None = None
     issue_size_cr: float | None = None
     open_date: date | None = None
     close_date: date | None = None
     listing_date: date | None = None
+    ticker: str | None = None
+    price_exchange: str | None = None  # exchange whose prices are used
+    issue_source: str | None = None
+    issue_source_url: str | None = None
+    gmp_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +36,7 @@ class GMPRecord:
     captured_at: datetime
     gmp_rupees: float
     source: str
+    captured_precision: str = "datetime"  # or "date" when only the day is known
     gmp_low: float | None = None
     gmp_high: float | None = None
     source_url: str | None = None
@@ -59,6 +65,7 @@ class ListingRecord:
     listing_high: float | None = None
     listing_low: float | None = None
     captured_at: datetime | None = None
+    source_url: str | None = None
 
 
 @dataclass

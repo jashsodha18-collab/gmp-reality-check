@@ -1,0 +1,442 @@
+"""Real-data pipeline tests. Every company and value here is fictional, and every
+file lives in a temporary folder: nothing touches data/real/."""
+from __future__ import annotations
+
+import textwrap
+import zipfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from gmp_check.analysis import IPORow
+from gmp_check.db import is_synthetic_source, open_mode
+from gmp_check.models import GMPSnapshot, IPO, Listing
+from gmp_check.real import build
+from gmp_check.real.evaluate import (
+    RealRow,
+    coverage,
+    evaluate,
+    format_report,
+    load_rows,
+    pilot_rows,
+)
+from gmp_check.real.gmp_observations import GMPObservation, RejectedRow, read_observations
+from gmp_check.real.nse import (
+    DailyOpen,
+    OfficialIssue,
+    parse_nse_date,
+    parse_price,
+    read_bhavcopy,
+    read_past_issues,
+)
+from gmp_check.real.selection import COHORT_START, COMPLETED_BY, select
+from gmp_check.real.validate import assemble, to_fetch_result
+
+PAST_HEADER = (
+    "COMPANY NAME,ISSUE DESCRIPTION,SECURITY TYPE,ISSUE PRICE,SYMBOL,"
+    "ISSUE START DATE,ISSUE END DATE,PRICE RANGE,DATE OF LISTING"
+)
+UDIFF_HEADER = "TradDt,BizDt,Sgmt,Src,FinInstrmTp,ISIN,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric"
+LEGACY_HEADER = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,"
+OBS_HEADER = "symbol,gmp_rupees,observed_at,precision,source_name,source_url,notes"
+URL = "https://example.test/gmp"
+
+
+def nse_date(d: date | None) -> str:
+    return d.strftime("%d-%b-%Y").upper() if d else ""
+
+
+def past_line(symbol, listing, *, sec="Equity", desc="Initial Public Offer", price="100"):
+    start = listing - timedelta(days=7) if listing else None
+    end = listing - timedelta(days=5) if listing else None
+    return (
+        f"Fixture {symbol} Ltd,{desc},{sec},{price},{symbol},{nse_date(start)},"
+        f"{nse_date(end)},Rs.95 to Rs.100,{nse_date(listing)}"
+    )
+
+
+def write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text).lstrip())
+    return path
+
+
+def official(symbol, listing, price=100.0, raw="100") -> OfficialIssue:
+    return OfficialIssue(
+        company=f"Fixture {symbol} Ltd",
+        symbol=symbol,
+        security_type="Equity",
+        issue_description="Initial Public Offer",
+        issue_price=price,
+        issue_price_raw=raw,
+        listing_date=listing,
+        issue_start=None,
+        issue_end=None,
+        source_file="past.csv",
+        line=2,
+    )
+
+
+def obs(symbol, when, value, precision="datetime", source="Fixture GMP") -> GMPObservation:
+    return GMPObservation(symbol, value, when, precision, source, URL, line=2)
+
+
+class TestNSEParsers:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [("100", 100.0), ("Rs.123.50", 123.5), ("₹ 1,234", 1234.0), ("95 to 100", None), ("", None)],
+    )
+    def test_parse_price(self, raw, expected):
+        assert parse_price(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["17-DEC-2026", "17-Dec-2026", "2026-12-17", "17/12/2026"])
+    def test_parse_nse_date(self, raw):
+        assert parse_nse_date(raw) == date(2026, 12, 17)
+
+    def test_read_past_issues(self, tmp_path):
+        header = PAST_HEADER.replace("SYMBOL", " Symbol ")  # NSE files have stray spacing
+        path = tmp_path / "past.csv"
+        path.write_text(
+            "\ufeff" + header + "\n" + past_line("FXTA", date(2026, 12, 1), price="Rs.123") + "\n",
+            encoding="utf-8",
+        )
+        [issue] = read_past_issues(path)
+        assert issue.symbol == "FXTA"
+        assert issue.issue_price == 123.0
+        assert issue.listing_date == date(2026, 12, 1)
+        assert issue.issue_end == date(2026, 11, 26)
+
+    def test_read_past_issues_missing_column(self, tmp_path):
+        path = write(tmp_path / "past.csv", "COMPANY NAME,SYMBOL\nFixture Ltd,FXT\n")
+        with pytest.raises(ValueError, match="missing column"):
+            read_past_issues(path)
+
+    def test_bhavcopy_udiff_zip(self, tmp_path):
+        csv_text = UDIFF_HEADER + "\n2026-12-03,2026-12-03,CM,NSE,STK,INE0,FXTA,EQ,115.5,120,110,118\n"
+        path = tmp_path / "BhavCopy_NSE_CM_20261203.csv.zip"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("BhavCopy_NSE_CM_20261203.csv", csv_text)
+        [row] = read_bhavcopy(path)
+        assert (row.trade_date, row.symbol, row.series, row.open) == (
+            date(2026, 12, 3), "FXTA", "EQ", 115.5,
+        )  # fmt: skip
+
+    def test_bhavcopy_legacy_csv(self, tmp_path):
+        path = write(
+            tmp_path / "cm03DEC2026bhav.csv",
+            LEGACY_HEADER + "\nFXTB,BE,95.5,99,90,97,97,0,1000,100000,03-DEC-2026,50,INE1,\n",
+        )
+        [row] = read_bhavcopy(path)
+        assert (row.symbol, row.series, row.open) == ("FXTB", "BE", 95.5)
+
+    def test_bhavcopy_unknown_layout(self, tmp_path):
+        path = write(tmp_path / "other.csv", "a,b,c\n1,2,3\n")
+        with pytest.raises(ValueError, match="not a recognised"):
+            read_bhavcopy(path)
+
+
+class TestSelection:
+    def test_rule(self, tmp_path):
+        lines = [past_line(f"FXT{i:02d}", date(2026, 11, i)) for i in range(1, 31)]
+        lines += [
+            past_line("SMEX", date(2026, 12, 10), sec="SME"),
+            past_line("INVX", date(2026, 12, 10), sec="InvITs"),
+            past_line("FPOX", date(2026, 12, 10), desc="Further Public Offer"),
+            past_line("NOLIST", None),
+            past_line("LATE", COMPLETED_BY + timedelta(days=1)),
+            past_line("OLD", COHORT_START - timedelta(days=10)),
+            past_line("FXT05", date(2026, 12, 1)),  # duplicate symbol
+        ]
+        path = write(tmp_path / "past.csv", PAST_HEADER + "\n" + "\n".join(lines) + "\n")
+        sel = select(read_past_issues(path))
+
+        assert [i.symbol for i in sel.pilot] == [f"FXT{i:02d}" for i in range(21, 31)]
+        assert [i.symbol for i in sel.cohort] == [f"FXT{i:02d}" for i in range(1, 31)]
+        assert sel.before_cohort == 1
+        reasons = {i.symbol: r for i, r in sel.excluded}
+        assert "not NSE main board" in reasons["SMEX"]
+        assert "not NSE main board" in reasons["INVX"]
+        assert reasons["FPOX"] == "not an initial public offer"
+        assert reasons["NOLIST"] == "no listing date"
+        assert reasons["LATE"].startswith("listed after")
+        assert reasons["FXT05"].startswith("duplicate")
+
+    def test_pilot_ties_broken_by_symbol(self):
+        day = date(2026, 12, 1)
+        issues = [official(f"N{i:02d}", day + timedelta(days=i)) for i in range(1, 10)]
+        issues += [official("ZZZ", day), official("AAA", day)]  # both on the oldest date
+        sel = select(issues)
+        assert "AAA" in [i.symbol for i in sel.pilot]
+        assert "ZZZ" not in [i.symbol for i in sel.pilot]
+        assert len(sel.pilot) == 10
+
+
+class TestObservations:
+    def test_valid_rows_and_zero(self, tmp_path):
+        path = write(
+            tmp_path / "gmp.csv",
+            f"""
+            {OBS_HEADER}
+            fxta,25,2026-12-02 18:30,datetime,Fixture GMP,{URL},
+            FXTB,0,2026-12-02,date,Fixture GMP,{URL},zero is a value
+            FXTC,-4.5,2026-12-02 10:00,date,Fixture GMP,{URL},time dropped for date precision
+            """,
+        )
+        good, bad = read_observations(path)
+        assert bad == []
+        assert [(o.symbol, o.gmp_rupees, o.captured_precision) for o in good] == [
+            ("FXTA", 25.0, "datetime"),
+            ("FXTB", 0.0, "date"),
+            ("FXTC", -4.5, "date"),
+        ]
+        assert good[0].captured_at == datetime(2026, 12, 2, 18, 30)
+        assert good[2].captured_at == datetime(2026, 12, 2)
+
+    def test_unverifiable_rows_rejected_with_reasons(self, tmp_path):
+        path = write(
+            tmp_path / "gmp.csv",
+            f"""
+            {OBS_HEADER}
+            FXTA,,2026-12-02,date,Fixture GMP,{URL},
+            FXTB,10,2026-12-02,datetime,Fixture GMP,{URL},
+            FXTC,10,2026-12-02,sometime,Fixture GMP,{URL},
+            FXTD,10,2026-12-02,date,,{URL},
+            FXTE,10,2026-12-02,date,Fixture GMP,,
+            """,
+        )
+        good, bad = read_observations(path)
+        assert good == []
+        reasons = {r.symbol: r.reason for r in bad}
+        assert "GMP missing" in reasons["FXTA"]
+        assert "needs a date and time" in reasons["FXTB"]
+        assert "precision must be" in reasons["FXTC"]
+        assert "no source name" in reasons["FXTD"]
+        assert "no source URL" in reasons["FXTE"]
+
+    def test_missing_file_means_no_observations(self, tmp_path):
+        assert read_observations(tmp_path / "none.csv") == ([], [])
+
+    def test_missing_column_raises(self, tmp_path):
+        path = write(tmp_path / "gmp.csv", "symbol,gmp_rupees\nFXTA,1\n")
+        with pytest.raises(ValueError, match="missing column"):
+            read_observations(path)
+
+
+class TestAssemble:
+    L = date(2026, 12, 10)
+
+    def _run(self):
+        selected = [
+            official("OK", self.L),
+            official("ZERO", self.L),
+            official("NOGMP", self.L),
+            official("LATE", self.L),
+            official("CLASH", self.L),
+            official("SAMESRC", self.L),
+            official("NOPRICE", self.L, price=None, raw="95 to 100"),
+        ]
+        opens = [
+            DailyOpen(self.L, "OK", "EQ", 115.0, "bhav.csv"),
+            DailyOpen(self.L, "ZERO", "BE", 101.0, "bhav.csv"),
+            DailyOpen(self.L, "LATE", "SM", 99.0, "bhav.csv"),
+            DailyOpen(self.L, "SAMESRC", "EQ", 108.0, "bhav.csv"),
+            DailyOpen(self.L, "NOPRICE", "EQ", 100.0, "bhav.csv"),
+            DailyOpen(self.L, "NOPRICE", "BE", 100.5, "bhav.csv"),
+        ]
+        observations = [
+            obs("OK", datetime(2026, 12, 8, 18), 20),
+            obs("OK", datetime(2026, 12, 9, 18), 25),
+            obs("ZERO", datetime(2026, 12, 9), 0, precision="date"),
+            obs("LATE", datetime(2026, 12, 10, 9), 30),
+            obs("CLASH", datetime(2026, 12, 9, 18), 10, source="Source A"),
+            obs("CLASH", datetime(2026, 12, 9, 18), 14, source="Source B"),
+            obs("SAMESRC", datetime(2026, 12, 7, 12), 5),
+            obs("SAMESRC", datetime(2026, 12, 7, 12), 6),
+            obs("SAMESRC", datetime(2026, 12, 9, 12), 8),
+            obs("SAMESRC", datetime(2026, 12, 9, 12), 8),
+            obs("ELSEWHERE", datetime(2026, 12, 9, 12), 3),
+        ]
+        rejected = [RejectedRow(line=9, symbol="OK", reason="no source URL")]
+        return assemble(selected, opens, observations, rejected)
+
+    def test_statuses(self):
+        assembled, _ = self._run()
+        status = {a.issue.symbol: a.gmp_status for a in assembled}
+        assert status == {
+            "OK": "ok",
+            "ZERO": "zero",
+            "NOGMP": "missing",
+            "LATE": "after_cutoff_only",
+            "CLASH": "conflict",
+            "SAMESRC": "ok",
+            "NOPRICE": "missing",
+        }
+        ref = {a.issue.symbol: a.reference.gmp_rupees for a in assembled if a.reference}
+        assert ref == {"OK": 25, "ZERO": 0, "SAMESRC": 8}
+
+    def test_findings(self):
+        _, findings = self._run()
+        codes = {(f.code, f.symbol) for f in findings}
+        assert ("issue_price_missing", "NOPRICE") in codes
+        assert ("open_ambiguous", "NOPRICE") in codes
+        assert ("open_missing", "NOGMP") in codes
+        assert ("open_missing", "LATE") in codes  # only an SME series row
+        assert ("gmp_after_cutoff", "LATE") in codes
+        assert ("gmp_conflict", "CLASH") in codes
+        assert ("gmp_conflict_same_source", "SAMESRC") in codes
+        assert ("gmp_duplicate", "SAMESRC") in codes
+        assert ("gmp_missing", "NOGMP") in codes
+        assert ("gmp_row_rejected", "OK") in codes
+        assert ("gmp_out_of_scope", None) in codes
+
+    def test_records_carry_provenance_and_skip_unverifiable_gmp(self):
+        assembled, _ = self._run()
+        result = to_fetch_result(assembled)
+        assert len(result.ipos) == 7  # nobody dropped for missing data
+        assert {r.ticker: r.gmp_status for r in result.ipos}["CLASH"] == "conflict"
+        assert not [g for g in result.gmp_snapshots if g.ipo_name == "Fixture CLASH Ltd"]
+        assert {g.ipo_name for g in result.gmp_snapshots} == {
+            "Fixture OK Ltd", "Fixture ZERO Ltd", "Fixture LATE Ltd", "Fixture SAMESRC Ltd",
+        }  # fmt: skip
+        assert {lst.ipo_name for lst in result.listings} == {
+            "Fixture OK Ltd", "Fixture ZERO Ltd", "Fixture SAMESRC Ltd",
+        }  # fmt: skip
+        assert all(r.issue_source.startswith("nse:past-issues:") for r in result.ipos)
+        assert all(g.source_url == URL for g in result.gmp_snapshots)
+        sources = [g.source for g in result.gmp_snapshots] + [lst.source for lst in result.listings]
+        assert not any(is_synthetic_source(s) for s in sources)
+
+
+def _raw_files(tmp_path: Path) -> tuple[Path, Path, Path]:
+    raw = tmp_path / "raw"
+    lines = [past_line(f"FXT{i:02d}", date(2026, 12, i)) for i in range(1, 13)]
+    lines.append(past_line("SMEX", date(2026, 12, 12), sec="SME"))
+    write(raw / "nse_past_issues.csv", PAST_HEADER + "\n" + "\n".join(lines) + "\n")
+    bhav = raw / "nse_bhavcopy"
+    bhav.mkdir(parents=True)
+    for day in range(3, 8):
+        with zipfile.ZipFile(bhav / f"BhavCopy_NSE_CM_202612{day:02d}.csv.zip", "w") as zf:
+            zf.writestr(
+                "bhav.csv",
+                UDIFF_HEADER + f"\n2026-12-{day:02d},2026-12-{day:02d},CM,NSE,STK,INE0,"
+                f"FXT{day:02d},EQ,{110 + day},1,1,1\n",
+            )
+    write(bhav / "cm08DEC2026bhav.csv", LEGACY_HEADER + "\nFXT08,EQ,99,1,1,1,1,0,1,1,08-DEC-2026,1,INE1,\n")
+    gmp = write(
+        tmp_path / "gmp.csv",
+        f"""
+        {OBS_HEADER}
+        FXT03,10,2026-12-02,date,Fixture GMP,{URL},
+        FXT04,0,2026-12-03 18:00,datetime,Fixture GMP,{URL},
+        FXT05,12,2026-12-05 08:00,datetime,Fixture GMP,{URL},listing morning: after cutoff
+        """,
+    )
+    return raw, gmp, tmp_path / "real.db"
+
+
+class TestBuild:
+    def test_plan_lists_selection_and_missing_files(self, tmp_path, capsys):
+        raw, gmp, db = _raw_files(tmp_path)
+        args = ["--scope", "pilot", "--plan", "--raw-dir", str(raw), "--gmp", str(gmp), "--db", str(db)]
+        assert build.main(args) == 0
+        out = capsys.readouterr().out
+        assert "Selected 10 IPO(s) for the pilot" in out
+        assert "2026-12-03  have" in out
+        assert "2026-12-09  MISSING" in out
+        assert "4 still to download" in out
+        assert not db.exists()  # planning writes nothing
+
+    def test_build_imports_with_provenance_and_keeps_missing_gmp(self, tmp_path, capsys):
+        raw, gmp, db = _raw_files(tmp_path)
+        args = ["--scope", "pilot", "--raw-dir", str(raw), "--gmp", str(gmp), "--db", str(db)]
+        assert build.main(args) == 0
+        assert not db.with_name(db.name + ".building").exists()
+
+        with open_mode("real", db)() as s:
+            assert s.query(IPO).count() == 10
+            status = {i.ticker: i.gmp_status for i in s.query(IPO)}
+            assert status["FXT03"] == "ok"
+            assert status["FXT04"] == "zero"
+            assert status["FXT05"] == "after_cutoff_only"
+            assert [t for t, st in status.items() if st == "missing"] == [
+                f"FXT{i:02d}" for i in range(6, 13)
+            ]
+            assert s.query(Listing).count() == 6  # FXT03-FXT08
+            assert s.query(GMPSnapshot).count() == 3
+            fxt03 = s.query(IPO).filter_by(ticker="FXT03").one()
+            assert fxt03.price_exchange == "NSE"
+            assert fxt03.listing.source.startswith("nse:bhavcopy:")
+            assert fxt03.gmp_snapshots[0].captured_precision == "date"
+            c = coverage(load_rows(s))
+        assert (c.n, c.listing_open, c.gmp_ok, c.gmp_zero, c.gmp_missing, c.gmp_after_cutoff_only) == (
+            10, 6, 1, 1, 7, 1,
+        )  # fmt: skip
+        assert c.gmp_and_open == 2  # FXT03 and FXT04
+
+        # Rebuilding from the same files replaces the database rather than adding to it.
+        assert build.main(args) == 0
+        with open_mode("real", db)() as s:
+            assert s.query(IPO).count() == 10
+            assert s.query(GMPSnapshot).count() == 3
+
+    def test_missing_past_issues_file(self, tmp_path, capsys):
+        assert build.main(["--scope", "pilot", "--raw-dir", str(tmp_path)]) == 1
+        assert "Download it by hand" in capsys.readouterr().err
+
+
+def real_row(i, listing, gmp=20.0, open_=115.0, status="ok", price=100.0) -> RealRow:
+    return RealRow(
+        row=IPORow(
+            id=i,
+            name=f"Fixture {i}",
+            segment="Mainboard",
+            issue_price=price,
+            gmp_rupees=gmp,
+            listing_open=open_,
+            listing_close=open_,
+            listing_date=listing,
+        ),
+        ticker=f"FX{i:03d}",
+        gmp_status=status,
+    )
+
+
+class TestEvaluate:
+    START = date(2026, 6, 1)
+
+    def _series(self, n):
+        return [real_row(i, self.START + timedelta(days=i)) for i in range(n)]
+
+    def test_empty(self):
+        assert "No real data imported" in format_report([])
+
+    def test_too_few_eligible_is_reported_not_relaxed(self):
+        rows = self._series(12)  # only IPOs 10 and 11 have 10 earlier comparables
+        result = evaluate(rows)
+        assert result.backtest.n_evaluated == 2
+        assert not result.comparable
+        report = format_report(rows)
+        assert "Too few eligible IPOs" in report
+        assert "No rule was relaxed" in report
+        assert "mean absolute error" not in report
+
+    def test_compares_on_same_eligible_ipos(self):
+        rows = self._series(25)
+        rows.append(real_row(99, self.START + timedelta(days=40), gmp=None, status="missing"))
+        rows.append(real_row(98, self.START + timedelta(days=41), gmp=0.0, status="zero", open_=100.0))
+        result = evaluate(rows)
+        assert result.comparable
+        bt = result.backtest
+        assert bt.n_evaluated == 15
+        assert bt.mean_abs_error_raw == pytest.approx(5)
+        assert bt.mean_abs_error_adjusted == pytest.approx(0)
+        c = result.coverage
+        assert (c.n, c.gmp_missing, c.gmp_zero, c.gmp_and_open) == (27, 1, 1, 26)
+        report = format_report(rows)
+        assert "On the same 15 eligible IPOs" in report
+        assert "GMP-only: 5.00 pp" in report
+
+    def test_pilot_is_ten_most_recent(self):
+        rows = self._series(25)
+        assert [r.ticker for r in pilot_rows(rows)] == [f"FX{i:03d}" for i in range(15, 25)]

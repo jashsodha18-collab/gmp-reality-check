@@ -21,8 +21,19 @@ An educational tool that compares Indian IPO grey-market premiums (GMP) with act
 
 ## Data conventions
 - Every stored timestamp is a **naive datetime in IST** (`gmp_check.clock.now_ist`). Never compare with UTC.
-- **Reference GMP** (the one an IPO is judged by) = the latest snapshot captured **before 09:00 IST on listing day** (`select_reference_snapshot`). Later snapshots can reflect the listing price and must never be used. No listing date yet → latest snapshot.
+- **Reference GMP** (the one an IPO is judged by) = the latest observation available by the **end of the calendar day before listing, IST** (`select_reference_snapshot`, `prediction_cutoff`). Anything later can reflect the listing price and must never be used. No listing date yet → latest observation.
+- Each GMP snapshot has a precision: `datetime` (exact) or `date` (day only, counted as of the end of that day). Observations at the latest moment that disagree make the GMP unverifiable (None).
+- **Zero GMP is a value** (a 0% prediction); missing GMP is `None`. Never conflate them.
 - Subscription is **partial** if captured before 17:00 IST on the close date; the UI says so because comparables use final subscription.
+
+## Data modes
+- **Demo** (`data/demo.db`): synthetic seed data only, auto-seeded on first boot, labelled "Demo (synthetic)" everywhere.
+- **Real** (`data/real/real.db`): built only by `gmp_check.real.build` from official NSE files and hand-recorded GMP observations. Never seeded.
+- Each database is stamped with its mode (`meta` table). `init_db` refuses the wrong mode, `seed_db` refuses Real, and the importer refuses any record tagged synthetic (`seed:`, `fixture:`) in Real. Never mix the two or use synthetic rows to fill real gaps.
+- The UI's sidebar switch (`?data=real|demo`) reads one database at a time.
+- `data/real/` is gitignored: its contents can't be redistributed. Never commit it or show it on a public deployment without the right licences.
+- `GMP_DATA_DIR` points a run at another data folder (for throwaway checks); tests always use temporary folders.
+- Real-data rules (selection, exchange, cutoff, evaluation, source terms): `docs/REAL_DATA.md`. They were fixed before any GMP was viewed; change them only as a new dated revision.
 
 ## Comparable matching
 For a target IPO with implied gain `g` (percent) and total subscription `s`:
@@ -52,9 +63,9 @@ distance = sqrt( ((Δg) / 5)^2 + ((Δ log1p(s)) / log1p(5))^2 )
 - Fake data (seed, fixtures) uses obviously fictional company names (`Demo <Sector> 042`, `Fixture Alpha Ltd`), never names that could belong to a real company.
 - Language stays **descriptive** ("historically, GMP overstated listing gains by X points"). No buy / sell / avoid / "should you invest" copy anywhere.
 - Every GMP snapshot, subscription record and listing carries `source` and `captured_at` for provenance.
-- Scrapers respect `robots.txt`, rate-limit to **1 request / second**, send an identifiable User-Agent, and cache responses.
-- Saved HTML snapshots live under `data/snapshots/{source}/{date}/` (gitignored). Fixtures for tests are copied explicitly into `tests/fixtures/snapshots/`.
-- CSV import is the fallback whenever a source disallows scraping.
+- Respect each source's terms. As checked on 2026-12-18, NSE prohibits automated collection, BSE and IPO Central block automated clients, and the GMP sites prohibit scraping or copying (details in `docs/REAL_DATA.md`). So **nothing in this project fetches from them**: official files are downloaded by hand and GMP is recorded by hand.
+- If a source ever permits automated access: respect `robots.txt`, rate-limit to **1 request / second**, send a tool-only User-Agent (no personal details), cache responses, and keep raw pages under `data/snapshots/{source}/{date}/` (gitignored).
+- The import pilot checks the pipeline only; no accuracy claims come from it. With fewer than 10 eligible IPOs, report that instead of relaxing a rule.
 - Disclaimer banner on every Streamlit page: "Educational / analytical tool. Not investment advice. GMP is an unofficial, unregulated price that can change within hours."
 
 ## Build order
@@ -62,7 +73,7 @@ distance = sqrt( ((Δg) / 5)^2 + ((Δ log1p(s)) / log1p(5))^2 )
 2. Fake seed data
 3. Analysis module + tests ← **pause for user review here**
 4. Streamlit UI (Home, Manual, Accuracy pages)
-5. Source adapters (CSV first; then Moneycontrol, exchange sites)
+5. Source adapters: CSV, and the Real-data pipeline from hand-downloaded NSE files (automated scrapers ruled out by source terms)
 6. Daily snapshot script
 7. GitHub push + Streamlit Cloud deployment notes
 
@@ -70,7 +81,10 @@ distance = sqrt( ((Δg) / 5)^2 + ((Δ log1p(s)) / log1p(5))^2 )
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m gmp_check.seed           # creates data/gmp.db with fake seed data
-pytest                             # run tests
+python -m gmp_check.seed                               # Demo database with synthetic data
+pytest                                                 # run tests
 streamlit run src/gmp_check/ui/Home.py
+python -m gmp_check.real.build --scope pilot --plan    # what the pilot needs
+python -m gmp_check.real.build --scope pilot           # validate + rebuild Real database
+python -m gmp_check.real.evaluate                      # coverage + model vs GMP-only
 ```

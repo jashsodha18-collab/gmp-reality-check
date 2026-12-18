@@ -21,6 +21,7 @@ from gmp_check.analysis import (
     find_comparables,
     implied_gain_pct,
     issue_size_bucket,
+    prediction_cutoff,
     reality_adjusted,
     select_reference_snapshot,
     spearman,
@@ -51,6 +52,7 @@ def row(**kwargs) -> IPORow:
 class Snap:
     captured_at: datetime
     gmp_rupees: float
+    captured_precision: str = "datetime"
 
 
 class TestImpliedGain:
@@ -109,6 +111,10 @@ class TestDirectionMatch:
         assert direction_match(None, 5) is None
         assert direction_match(5, None) is None
 
+    def test_zero_gmp_predicts_no_gain(self):
+        assert direction_match(5, 0) is False
+        assert direction_match(0, 0) is True
+
 
 class TestSubscriptionBucket:
     @pytest.mark.parametrize(
@@ -154,21 +160,45 @@ class TestIssueSizeBucket:
 class TestReferenceSnapshot:
     LISTING = date(2025, 1, 10)
 
-    def test_latest_before_listing_cutoff(self):
+    def test_cutoff_is_end_of_previous_day_ist(self):
+        assert prediction_cutoff(self.LISTING) == datetime(2025, 1, 9, 23, 59, 59, 999999)
+
+    def test_latest_by_end_of_day_before_listing(self):
         snaps = [
             Snap(datetime(2025, 1, 8, 18, 0), 10),
-            Snap(datetime(2025, 1, 9, 18, 0), 12),
-            Snap(datetime(2025, 1, 10, 8, 59), 13),  # listing morning, before 09:00
+            Snap(datetime(2025, 1, 9, 23, 59), 12),  # last minute of the day before listing
+            Snap(datetime(2025, 1, 10, 0, 1), 13),  # listing day, even before the open
             Snap(datetime(2025, 1, 10, 10, 30), 40),  # after listing: leaks the outcome
         ]
-        assert select_reference_snapshot(snaps, self.LISTING).gmp_rupees == 13
+        assert select_reference_snapshot(snaps, self.LISTING).gmp_rupees == 12
 
-    def test_cutoff_is_exclusive(self):
+    def test_date_precision_counts_at_end_of_its_day(self):
         snaps = [
             Snap(datetime(2025, 1, 9, 18, 0), 12),
-            Snap(datetime(2025, 1, 10, 9, 0), 40),
+            Snap(datetime(2025, 1, 9), 14, "date"),  # known by end of 9 Jan
         ]
+        assert select_reference_snapshot(snaps, self.LISTING).gmp_rupees == 14
+
+    def test_date_precision_on_listing_day_is_excluded(self):
+        snaps = [Snap(datetime(2025, 1, 8), 11, "date"), Snap(datetime(2025, 1, 10), 30, "date")]
+        assert select_reference_snapshot(snaps, self.LISTING).gmp_rupees == 11
+
+    def test_conflicting_latest_observations_are_unverifiable(self):
+        snaps = [
+            Snap(datetime(2025, 1, 8, 12, 0), 10),
+            Snap(datetime(2025, 1, 9, 18, 0), 12),
+            Snap(datetime(2025, 1, 9, 18, 0), 15),
+        ]
+        assert select_reference_snapshot(snaps, self.LISTING) is None
+
+    def test_agreeing_ties_are_fine(self):
+        snaps = [Snap(datetime(2025, 1, 9, 18, 0), 12), Snap(datetime(2025, 1, 9, 18, 0), 12)]
         assert select_reference_snapshot(snaps, self.LISTING).gmp_rupees == 12
+
+    def test_zero_gmp_is_an_observation_not_missing(self):
+        ref = select_reference_snapshot([Snap(datetime(2025, 1, 9, 18, 0), 0.0)], self.LISTING)
+        assert ref is not None
+        assert ref.gmp_rupees == 0
 
     def test_only_post_listing_snapshots_gives_none(self):
         snaps = [Snap(datetime(2025, 1, 11, 12, 0), 40)]
@@ -278,6 +308,19 @@ class TestAccuracySummary:
         assert s.hit_rate == pytest.approx(2 / 3)
         assert s.share_listed_positive == pytest.approx(1 / 3)
         assert s.hit_rate_ci == wilson_interval(2, 3)
+
+    def test_zero_gmp_is_used_missing_gmp_is_not(self):
+        rows = [
+            row(gmp_rupees=0, listing_open=110),  # predicts 0%, actual +10%: kept
+            row(gmp_rupees=None, listing_open=110),  # no GMP: left out
+        ]
+        s = accuracy_summary(rows)
+        assert s.n_with_data == 1
+        assert s.median_error == pytest.approx(10)
+
+    def test_missing_issue_price_is_left_out(self):
+        s = accuracy_summary([row(issue_price=None)])
+        assert s.n_with_data == 0
 
     def test_missing_data_counted_but_skipped_in_stats(self):
         rows = [
@@ -496,6 +539,8 @@ class TestBacktest:
         assert bt.median_abs_error_raw == pytest.approx(5)
         assert bt.median_abs_error_adjusted == pytest.approx(0)
         assert bt.iqr_coverage == 1.0
+        # Paired on the same eligible IPOs.
+        assert (bt.n_model_closer, bt.n_gmp_closer, bt.n_tied) == (5, 0, 0)
 
     def test_uses_only_earlier_listings(self):
         early = self._series(10)

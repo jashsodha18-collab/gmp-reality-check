@@ -8,12 +8,13 @@ import streamlit as st
 
 from gmp_check.clock import now_ist
 from gmp_check.ui._shared import (
-    demo_banner,
+    choose_mode,
     fmt_hours_since,
     fmt_pct,
     fmt_pp,
     fmt_rupees,
     load_dataframe,
+    mode_banner,
     na_to_none,
     page_header,
     render_reality_section,
@@ -26,11 +27,9 @@ page_header(
     "How accurate has grey-market premium been at predicting listing-day gains?",
 )
 
-df = load_dataframe()
-if df.empty:
-    st.warning("No IPOs in the database yet.")
-    st.stop()
-demo_banner(df)
+mode = choose_mode()
+df = load_dataframe(mode)
+mode_banner(mode, df)
 
 today = now_ist().date()
 listing_ts = pd.to_datetime(df["listing_date"])
@@ -65,7 +64,9 @@ c2.metric("Last GMP before listing" if has_listed else "Latest GMP", fmt_rupees(
 c3.metric("Implied gain", fmt_pct(ipo["implied_gain_pct"]))
 c4.metric("GMP last updated", fmt_hours_since(ipo["gmp_captured_at"]))
 
-details = [f"Source: {ipo['gmp_source'] or 'N/A'}", f"Exchange: {ipo['exchange']}"]
+details = [f"GMP source: {na_to_none(ipo['gmp_source']) or 'N/A'}", f"Exchange: {ipo['exchange']}"]
+if na_to_none(ipo["gmp_precision"]) == "date":
+    details.append("GMP time known to the day only")
 for col, label in (("total_subs_x", "Total"), ("qib_x", "QIB"), ("nii_x", "NII"), ("retail_x", "Retail")):
     if pd.notna(ipo[col]):
         details.append(f"{label} subscription: {ipo[col]:.1f}x")
@@ -92,7 +93,17 @@ if has_listed:
 st.divider()
 
 if pd.isna(ipo["implied_gain_pct"]):
-    st.info("No GMP was captured before this IPO listed, so there is nothing to compare.")
+    reasons = {
+        "conflict": "Its GMP observations disagree at the latest pre-cutoff moment, so the GMP is unverifiable.",
+        "after_cutoff_only": "Every GMP observation is from after the cutoff (end of the day before listing).",
+    }
+    st.info(
+        reasons.get(
+            na_to_none(ipo["gmp_status"]),
+            "No verifiable GMP is available by the end of the day before listing, "
+            "so there is nothing to compare.",
+        )
+    )
     st.stop()
 
 render_reality_section(

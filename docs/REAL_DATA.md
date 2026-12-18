@@ -113,7 +113,12 @@ right licence (NSE) and written permission (GMP source).
    `data/real/raw/nse_bhavcopy/` (zipped or unzipped CSV).
 4. Record GMP observations in `data/real/gmp_observations.csv`, starting from
    `templates/gmp_observations.csv`.
-5. Import and validate: `python -m gmp_check.real.build --scope pilot`
+5. Import and validate: `python -m gmp_check.real.build --scope pilot`. This
+   rebuilds `data/real/real.db` from the raw files on every run, so fix data in the
+   raw files, not in the database. Every problem (missing open, after-cutoff or
+   conflicting GMP, duplicate, unparseable price) is listed, and the IPO is kept
+   with that value missing.
 6. Evaluate: `python -m gmp_check.real.evaluate`
+7. In the app, choose **Real data** in the sidebar (or open `?data=real`).
 
-For the evaluation cohort, repeat steps 2 to 6 with `--scope cohort`.
+For the evaluation cohort, repeat steps 2 to 7 with `--scope cohort`.

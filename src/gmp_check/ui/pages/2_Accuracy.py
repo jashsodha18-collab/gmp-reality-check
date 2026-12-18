@@ -13,13 +13,14 @@ from gmp_check.analysis import (
     describe_bias,
 )
 from gmp_check.ui._shared import (
+    choose_mode,
     dataframe_to_rows,
-    demo_banner,
     fmt_abs_pp,
     fmt_ci,
     fmt_pp,
     fmt_share,
     load_dataframe,
+    mode_banner,
     page_header,
     run_backtest,
 )
@@ -37,11 +38,25 @@ page_header(
     "How grey-market premium compared with what IPOs actually did on listing day.",
 )
 
-df = load_dataframe()
-demo_banner(df)
+mode = choose_mode()
+df = load_dataframe(mode)
+mode_banner(mode, df)
+
+statuses = df["gmp_status"].dropna()
+if not statuses.empty:
+    counts = statuses.value_counts()
+    st.caption(
+        f"GMP coverage across all {len(df)} IPOs: "
+        f"{counts.get('ok', 0) + counts.get('zero', 0)} with a reference GMP "
+        f"(of which {counts.get('zero', 0)} zero, kept as a 0% prediction); "
+        f"{counts.get('missing', 0)} missing; {counts.get('after_cutoff_only', 0)} "
+        f"only after the cutoff; {counts.get('conflict', 0)} unverifiable. "
+        f"{int(df['listing_open'].isna().sum())} without a listing-day open."
+    )
+
 listed = df[df["listing_open"].notna()]
 if listed.empty:
-    st.warning("No past IPOs with listing data yet.")
+    st.warning("No IPOs with a listing-day price yet.")
     st.stop()
 
 c1, c2 = st.columns([2, 1])

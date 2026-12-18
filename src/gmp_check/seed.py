@@ -10,7 +10,7 @@ from math import log1p
 from sqlalchemy.orm import Session
 
 from .clock import now_ist
-from .db import get_engine, get_session_factory, init_db
+from .db import open_mode, require_mode
 from .models import IPO, GMPSnapshot, Listing, Subscription
 
 SECTORS = [
@@ -174,6 +174,8 @@ def generate_rows(
 
 
 def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
+    """Write synthetic rows. Only allowed into a database stamped as Demo."""
+    require_mode(session, "demo")
     if rows is None:
         rows = generate_rows(as_of=now_ist().date())
     for row in rows:
@@ -223,12 +225,10 @@ def seed_db(session: Session, rows: list[SeedRow] | None = None) -> int:
 
 
 def main() -> None:
-    engine = get_engine()
-    init_db(engine)
-    SessionFactory = get_session_factory(engine)
+    SessionFactory = open_mode("demo")
     with SessionFactory() as session:
         count = seed_db(session)
-    print(f"Seeded {count} fake IPOs into {engine.url}")
+    print(f"Seeded {count} synthetic IPOs into the Demo database ({SessionFactory.kw['bind'].url})")
 
 
 if __name__ == "__main__":

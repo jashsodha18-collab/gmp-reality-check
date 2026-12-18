@@ -23,34 +23,69 @@ from ..analysis import (
     subscription_is_partial,
 )
 from ..clock import now_ist
-from ..db import get_engine, get_session_factory, init_db
+from ..db import Mode, default_db_path, open_mode
 from ..models import IPO
 
 DISCLAIMER = (
     "**Educational / analytical tool. Not investment advice.** "
     "GMP (grey market premium) is an unofficial, unregulated price that can change within hours."
 )
+MODE_LABELS = {"real": "Real data", "demo": "Demo (synthetic)"}
 
 
 def disclaimer() -> None:
     st.caption(DISCLAIMER)
 
 
-def is_demo_data(df: pd.DataFrame) -> bool:
-    """True when every GMP snapshot in use came from the seed generator."""
-    if df.empty:
-        return True
-    sources = df["gmp_source"].dropna().astype(str)
-    return len(sources) == 0 or all(s.startswith("seed:") for s in sources)
+def _real_db_exists() -> bool:
+    return default_db_path("real").exists()
 
 
-def demo_banner(df: pd.DataFrame) -> None:
-    if is_demo_data(df):
-        st.warning(
-            "**Demo mode: fake data only.** This instance is running on seed "
-            "data and does not reflect any real IPO. Import a CSV or wire up a "
-            "live source to see real numbers."
+def choose_mode() -> Mode:
+    """Sidebar switch shared by every page. Defaults to Real when it holds any IPO.
+
+    The choice is mirrored in the URL (?data=real|demo) so a reload or a shared link
+    keeps showing the same data rather than silently switching.
+    """
+    if "data_mode" not in st.session_state:
+        from_url = st.query_params.get("data")
+        has_real = not load_dataframe("real").empty
+        st.session_state.data_mode = (
+            from_url if from_url in MODE_LABELS else "real" if has_real else "demo"
         )
+    choice = st.sidebar.radio(
+        "Data",
+        ["real", "demo"],
+        index=["real", "demo"].index(st.session_state.data_mode),
+        format_func=MODE_LABELS.get,
+        help="Real and Demo data live in separate databases and are never mixed.",
+    )
+    st.session_state.data_mode = choice
+    st.query_params["data"] = choice
+    return choice
+
+
+def mode_banner(mode: Mode, df: pd.DataFrame) -> None:
+    """Say which data is on screen. Stops the page when Real mode has nothing imported."""
+    if mode == "demo":
+        st.warning(
+            "**Demo mode: synthetic data only.** Every company and number here is "
+            "generated and does not reflect any real IPO. Switch to Real data in "
+            "the sidebar for imported records."
+        )
+        return
+    if df.empty:
+        st.info(
+            "**Real data: nothing imported yet.** Real records come from NSE files "
+            "you download by hand and GMP observations you record; see "
+            "`docs/REAL_DATA.md`. Switch to Demo in the sidebar to explore the app."
+        )
+        st.stop()
+    st.info(
+        f"**Real data: {len(df)} IPOs.** Issue terms and listing-day opens from NSE "
+        "official files; GMP from hand-recorded, attributed observations. Local "
+        "research copy, not for redistribution."
+    )
 
 
 def page_header(title: str, subtitle: str | None = None) -> None:
@@ -121,29 +156,41 @@ def _round(value: float | None, digits: int = 1) -> float | None:
 # --------------------------------------------------------------------- data
 
 
-@st.cache_resource
-def _engine():
-    engine = get_engine()
-    init_db(engine)
-    # Demo convenience: an empty DB (e.g. first boot on Streamlit Cloud) gets the
-    # fake seed so the UI has something to show.
-    from ..seed import seed_db
+def _db_stamp(mode: Mode) -> int:
+    path = default_db_path(mode)
+    return path.stat().st_mtime_ns if path.exists() else 0
 
-    SF = get_session_factory(engine)
-    with SF() as session:
-        if session.query(IPO).count() == 0:
-            seed_db(session)
-    return engine
+
+@st.cache_resource
+def _session_factory(mode: Mode, stamp: int):
+    """One factory per database file version, so a rebuilt Real database is picked up."""
+    factory = open_mode(mode)
+    if mode == "demo":
+        # Only the Demo database is ever seeded, e.g. on first boot on Streamlit Cloud.
+        from ..seed import seed_db
+
+        with factory() as session:
+            if session.query(IPO).count() == 0:
+                seed_db(session)
+    return factory
+
+
+def load_dataframe(mode: Mode) -> pd.DataFrame:
+    if mode == "real" and not _real_db_exists():
+        return pd.DataFrame()
+    return _load_dataframe(mode, _db_stamp(mode))
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def load_dataframe() -> pd.DataFrame:
+def _load_dataframe(mode: Mode, stamp: int) -> pd.DataFrame:
     """One row per IPO with its reference (pre-listing) GMP, subscription and listing."""
-    SF = get_session_factory(_engine())
+    SF = _session_factory(mode, stamp)
     records = []
     with SF() as session:
         for ipo in session.query(IPO).all():
-            snap = select_reference_snapshot(ipo.gmp_snapshots, ipo.listing_date)
+            snap = None
+            if ipo.gmp_status != "conflict":
+                snap = select_reference_snapshot(ipo.gmp_snapshots, ipo.listing_date)
             subs = ipo.subscription
             listing = ipo.listing
             subs_captured = subs.captured_at if subs else None
@@ -151,6 +198,8 @@ def load_dataframe() -> pd.DataFrame:
                 {
                     "id": ipo.id,
                     "name": ipo.name,
+                    "ticker": ipo.ticker,
+                    "gmp_status": ipo.gmp_status,
                     "segment": ipo.segment,
                     "exchange": ipo.exchange,
                     "issue_price": ipo.issue_price,
@@ -160,7 +209,9 @@ def load_dataframe() -> pd.DataFrame:
                     "listing_date": ipo.listing_date,
                     "gmp_rupees": snap.gmp_rupees if snap else None,
                     "gmp_captured_at": snap.captured_at if snap else None,
+                    "gmp_precision": snap.captured_precision if snap else None,
                     "gmp_source": snap.source if snap else None,
+                    "gmp_source_url": snap.source_url if snap else None,
                     "total_subs_x": subs.total_x if subs else None,
                     "qib_x": subs.qib_x if subs else None,
                     "nii_x": subs.nii_x if subs else None,
@@ -174,13 +225,16 @@ def load_dataframe() -> pd.DataFrame:
     if df.empty:
         return df
     df["implied_gain_pct"] = df.apply(
-        lambda r: implied_gain_pct(na_to_none(r["gmp_rupees"]), r["issue_price"]), axis=1
+        lambda r: implied_gain_pct(na_to_none(r["gmp_rupees"]), na_to_none(r["issue_price"])),
+        axis=1,
     )
     df["actual_open_pct"] = df.apply(
-        lambda r: actual_gain_pct(na_to_none(r["listing_open"]), r["issue_price"]), axis=1
+        lambda r: actual_gain_pct(na_to_none(r["listing_open"]), na_to_none(r["issue_price"])),
+        axis=1,
     )
     df["actual_close_pct"] = df.apply(
-        lambda r: actual_gain_pct(na_to_none(r["listing_close"]), r["issue_price"]), axis=1
+        lambda r: actual_gain_pct(na_to_none(r["listing_close"]), na_to_none(r["issue_price"])),
+        axis=1,
     )
     for col in ("implied_gain_pct", "actual_open_pct", "actual_close_pct"):
         df[col] = pd.to_numeric(df[col])
@@ -197,7 +251,7 @@ def dataframe_to_rows(df: pd.DataFrame) -> list[IPORow]:
             id=int(r["id"]),
             name=r["name"],
             segment=r["segment"],
-            issue_price=float(r["issue_price"]),
+            issue_price=na_to_none(r["issue_price"]),
             issue_size_cr=na_to_none(r["issue_size_cr"]),
             gmp_rupees=na_to_none(r["gmp_rupees"]),
             total_subs_x=na_to_none(r["total_subs_x"]),

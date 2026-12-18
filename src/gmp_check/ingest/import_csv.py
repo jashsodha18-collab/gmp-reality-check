@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ..db import get_engine, get_session_factory, init_db
+from ..db import MODES, ModeMismatchError, open_mode
 from ..sources.csv_source import CSVSource
 from ..sources.importer import apply_fetch
 
@@ -15,6 +15,12 @@ def main(argv: list[str] | None = None) -> int:
         description="Import IPO data from a CSV file (see src/gmp_check/sources/csv_source.py for column reference)."
     )
     parser.add_argument("path", type=Path, help="Path to the CSV file.")
+    parser.add_argument(
+        "--mode",
+        choices=MODES,
+        required=True,
+        help="Database to write to. The Real database refuses synthetic rows.",
+    )
     args = parser.parse_args(argv)
 
     if not args.path.exists():
@@ -36,11 +42,12 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(result.listings)} listings."
     )
 
-    engine = get_engine()
-    init_db(engine)
-    SF = get_session_factory(engine)
-    with SF() as session:
-        stats = apply_fetch(session, result)
+    try:
+        with open_mode(args.mode)() as session:
+            stats = apply_fetch(session, result)
+    except ModeMismatchError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     print("Committed to DB:")
     for key, value in stats.as_dict().items():

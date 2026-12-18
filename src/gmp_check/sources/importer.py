@@ -8,6 +8,7 @@ Rules:
     - Subscription and Listing are 1:1 with IPO. INSERT if missing; UPDATE
       field-by-field otherwise, never nulling existing values.
     - Records whose IPO cannot be located are counted as ``skipped_orphans``.
+    - A Real database refuses any record tagged as synthetic, before writing anything.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..db import ModeMismatchError, db_mode, is_synthetic_source
 from ..models import GMPSnapshot, IPO, Listing, Subscription
 from .base import FetchResult
 
@@ -62,12 +64,39 @@ _IPO_UPDATABLE = (
     "issue_size_cr",
     "open_date",
     "close_date",
+    "ticker",
+    "price_exchange",
+    "issue_source",
+    "issue_source_url",
+    "gmp_status",
 )
 _SUBS_UPDATABLE = ("total_x", "qib_x", "nii_x", "retail_x")
-_LISTING_UPDATABLE = ("listing_open", "listing_close", "listing_high", "listing_low")
+_LISTING_UPDATABLE = (
+    "listing_open",
+    "listing_close",
+    "listing_high",
+    "listing_low",
+    "source_url",
+)
+
+
+def _refuse_synthetic(session: Session, result: FetchResult) -> None:
+    if db_mode(session) != "real":
+        return
+    tagged = [
+        rec.source
+        for rec in (*result.gmp_snapshots, *result.subscriptions, *result.listings)
+        if is_synthetic_source(rec.source)
+    ] + [rec.issue_source for rec in result.ipos if is_synthetic_source(rec.issue_source)]
+    if tagged:
+        raise ModeMismatchError(
+            f"refusing {len(tagged)} synthetic record(s) (e.g. {tagged[0]!r}) "
+            "in the Real database"
+        )
 
 
 def apply_fetch(session: Session, result: FetchResult) -> ImportStats:
+    _refuse_synthetic(session, result)
     stats = ImportStats()
 
     for rec in result.ipos:
@@ -85,6 +114,11 @@ def apply_fetch(session: Session, result: FetchResult) -> ImportStats:
                     open_date=rec.open_date,
                     close_date=rec.close_date,
                     listing_date=rec.listing_date,
+                    ticker=rec.ticker,
+                    price_exchange=rec.price_exchange,
+                    issue_source=rec.issue_source,
+                    issue_source_url=rec.issue_source_url,
+                    gmp_status=rec.gmp_status,
                 )
             )
             stats.ipos_added += 1
@@ -112,6 +146,7 @@ def apply_fetch(session: Session, result: FetchResult) -> ImportStats:
             GMPSnapshot(
                 ipo_id=ipo.id,
                 captured_at=rec.captured_at,
+                captured_precision=rec.captured_precision,
                 gmp_rupees=rec.gmp_rupees,
                 gmp_low=rec.gmp_low,
                 gmp_high=rec.gmp_high,
@@ -171,6 +206,7 @@ def apply_fetch(session: Session, result: FetchResult) -> ImportStats:
                     listing_high=rec.listing_high,
                     listing_low=rec.listing_low,
                     source=rec.source,
+                    source_url=rec.source_url,
                     captured_at=rec.captured_at,
                 )
             )
