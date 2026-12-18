@@ -81,11 +81,19 @@ def mode_banner(mode: Mode, df: pd.DataFrame) -> None:
             "`docs/REAL_DATA.md`. Switch to Demo in the sidebar to explore the app."
         )
         st.stop()
+    secondary = int(df["listing_source"].fillna("").str.startswith("secondary:").sum())
+    opens = (
+        f" {secondary} listing-day opens come from IPO GMP Today's republication of "
+        "NSE's open, used only where no NSE file is held and after it matched NSE's "
+        "files on every overlap."
+        if secondary
+        else ""
+    )
     st.info(
         f"**Real data: {len(df)} IPOs.** Issue terms and listing-day opens from NSE "
-        "official files. GMP from attributed observations, including IPO GMP Today's "
-        "CC BY 4.0 feed (data: [gmptoday.in](https://gmptoday.in)). Local research "
-        "copy, not for redistribution."
+        f"official files.{opens} GMP from attributed observations, including IPO GMP "
+        "Today's CC BY 4.0 feed (data: [gmptoday.in](https://gmptoday.in)). Local "
+        "research copy, not for redistribution."
     )
 
 
@@ -220,6 +228,7 @@ def _load_dataframe(mode: Mode, stamp: int) -> pd.DataFrame:
                     "subs_partial": subscription_is_partial(subs_captured, ipo.close_date),
                     "listing_open": listing.listing_open if listing else None,
                     "listing_close": listing.listing_close if listing else None,
+                    "listing_source": listing.source if listing else None,
                 }
             )
     df = pd.DataFrame(records)

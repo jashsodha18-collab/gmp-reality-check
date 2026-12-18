@@ -13,6 +13,7 @@ from ..analysis import effective_time, prediction_cutoff, select_reference_snaps
 from ..sources.base import FetchResult, GMPRecord, IPORecord, ListingRecord
 from .gmp_observations import GMPObservation, RejectedRow
 from .nse import PAST_ISSUES_URL, REPORTS_URL, DailyOpen, OfficialIssue
+from .secondary import SecondaryOpen
 from .selection import MAINBOARD_SERIES
 
 GMPStatus = Literal["ok", "zero", "missing", "after_cutoff_only", "conflict"]
@@ -33,6 +34,8 @@ class AssembledIPO:
     observations: list[GMPObservation]  # verifiable rows to store for this IPO
     reference: GMPObservation | None  # the GMP it is judged by, or None
     gmp_status: GMPStatus
+    # Rule revision 3: used only when listing_open (NSE's file) is missing.
+    secondary_open: SecondaryOpen | None = None
 
 
 def _drop_same_source_conflicts(
@@ -239,6 +242,17 @@ def to_fetch_result(assembled: list[AssembledIPO]) -> FetchResult:
                     source=f"nse:bhavcopy:{a.listing_open.source_file}",
                     source_url=REPORTS_URL,
                     captured_at=datetime.combine(a.listing_open.trade_date, time.min),
+                )
+            )
+        elif a.secondary_open is not None:
+            result.listings.append(
+                ListingRecord(
+                    ipo_name=i.company,
+                    listing_date=i.listing_date,
+                    listing_open=a.secondary_open.open,
+                    source=a.secondary_open.source,
+                    source_url=a.secondary_open.source_url,
+                    captured_at=datetime.combine(i.listing_date, time.min),
                 )
             )
     return result

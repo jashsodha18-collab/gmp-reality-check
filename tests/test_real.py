@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import textwrap
 import zipfile
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -12,13 +13,14 @@ import pytest
 from gmp_check.analysis import IPORow
 from gmp_check.db import is_synthetic_source, open_mode
 from gmp_check.models import GMPSnapshot, IPO, Listing
-from gmp_check.real import build, gmptoday
+from gmp_check.real import build, gmptoday, secondary
 from gmp_check.real.evaluate import (
     RealRow,
     coverage,
     evaluate,
     format_report,
     load_rows,
+    official_only,
     pilot_rows,
     projected_eligible,
 )
@@ -496,6 +498,106 @@ class TestEvaluate:
         assert projected_eligible(spread) == 0  # nothing within 10 points of GMP %
         same_day = [(self.START, 20.0)] * 15
         assert projected_eligible(same_day) == 0  # same-day listings are not "earlier"
+
+
+def _feed(entries, issue=100):
+    """A fixture feed: entries are (symbol, listing date, open); names match past_line()."""
+    return {
+        "dataset": "fixture",
+        "licence": "CC BY 4.0",
+        "generated_at": "2026-12-18T18:00:00+05:30",
+        "coverage": "fixture",
+        "rows": [
+            {"name": f"Fixture {sym} Ltd", "type": "Mainboard", "listed": str(d), "issue": issue,
+             "gmp": 5, "gmp_min": 5, "gmp_max": 5, "n": 5, "read_on": str(d - timedelta(days=1)), "open": o}
+            for sym, d, o in entries
+        ],
+    }  # fmt: skip
+
+
+def _write_feed(tmp_path, entries):
+    path = tmp_path / "snap" / "2026-12-18" / "accuracy.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(__import__("json").dumps(_feed(entries)))
+    return path
+
+
+# Official opens written by _raw_files(): FXT03-FXT07 at 110 + day, FXT08 at 99.
+OFFICIAL = [(f"FXT{d:02d}", date(2026, 12, d), 110.0 + d) for d in range(3, 8)] + [("FXT08", date(2026, 12, 8), 99.0)]
+EXTRA = [(f"FXT{d:02d}", date(2026, 12, d), 120.0 + d) for d in range(9, 13)]
+
+
+class TestSecondaryOpens:
+    def _so(self, sym, d, o):
+        return secondary.SecondaryOpen(sym, d, o, "secondary:test", "https://example.test/feed")
+
+    def _nse(self, sym, d, o):
+        return DailyOpen(d, sym, "EQ", o, "bhav.csv")
+
+    def test_cross_check_needs_five_agreements_and_no_disagreement(self):
+        day = date(2026, 12, 1)
+        five = [(f"S{i}", day, 100.0 + i) for i in range(5)]
+        nse = [self._nse(s, d, o) for s, d, o in five]
+        assert secondary.cross_check([self._so(*t) for t in five], nse).usable
+        assert not secondary.cross_check([self._so(*t) for t in five[:4]], nse).usable
+        clash = [self._so(*t) for t in five] + [self._so("S9", day, 50.0)]
+        check = secondary.cross_check(clash, nse + [self._nse("S9", day, 51.0)])
+        assert not check.usable
+        assert check.disagreed == [("S9", 50.0, [51.0])]
+        assert "disabled" in check.summary()
+
+    def test_issue_price_must_match_nse(self, tmp_path):
+        path = tmp_path / "f" / "accuracy.json"
+        path.parent.mkdir()
+        feed = _feed([("FXTA", date(2026, 12, 1), 110.0), ("FXTB", date(2026, 12, 2), None)])
+        feed["rows"][0]["issue"] = 101
+        path.write_text(__import__("json").dumps(feed))
+        issues = [official("FXTA", date(2026, 12, 1)), official("FXTB", date(2026, 12, 2))]
+        opens, notes = secondary.from_gmptoday(path, issues)
+        assert opens == []  # FXTA: issue price differs; FXTB: no open in the feed
+        assert len(notes) == 1 and "differs from NSE's" in notes[0]
+
+    def test_build_fills_only_missing_opens_after_verification(self, tmp_path, capsys):
+        raw, gmp, db = _raw_files(tmp_path)
+        feed = _write_feed(tmp_path, OFFICIAL + EXTRA)
+        args = ["--scope", "pilot", "--raw-dir", str(raw), "--gmp", str(gmp), "--db", str(db),
+                "--secondary-opens", "--secondary-feed", str(feed)]  # fmt: skip
+        assert build.main(args) == 0
+        assert "agrees with NSE files on 6/6 overlapping IPOs" in capsys.readouterr().out
+        with open_mode("real", db)() as s:
+            sources = {i.ticker: i.listing.source for i in s.query(IPO) if i.listing}
+            rows = load_rows(s)
+        assert len(sources) == 10
+        assert all(sources[f"FXT{d:02d}"].startswith("nse:bhavcopy:") for d in range(3, 9))  # NSE wins
+        assert all(sources[f"FXT{d:02d}"] == "secondary:gmptoday:2026-12-18/accuracy.json" for d in range(9, 13))
+        c = coverage(rows)
+        assert (c.listing_open, c.open_secondary) == (10, 4)
+        report = format_report(rows)
+        assert "With NSE files only:" in report
+        assert "Including verified secondary opens (rule revision 3):" in report
+        assert "(6 from NSE files, 4 verified secondary)" in report
+
+    def test_one_disagreement_disables_the_source(self, tmp_path, capsys):
+        raw, gmp, db = _raw_files(tmp_path)
+        wrong = [(s, d, o + 1 if s == "FXT05" else o) for s, d, o in OFFICIAL]
+        feed = _write_feed(tmp_path, wrong + EXTRA)
+        args = ["--scope", "pilot", "--raw-dir", str(raw), "--gmp", str(gmp), "--db", str(db),
+                "--secondary-opens", "--secondary-feed", str(feed)]  # fmt: skip
+        assert build.main(args) == 0
+        out = capsys.readouterr().out
+        assert "1 disagreement(s) with NSE files: source disabled" in out
+        assert "secondary_open_mismatch FXT05" in out
+        with open_mode("real", db)() as s:
+            assert s.query(Listing).count() == 6  # NSE files only
+
+    def test_official_only_view_drops_secondary_opens(self):
+        rows = [
+            replace(real_row(1, date(2026, 6, 1)), open_kind="secondary"),
+            replace(real_row(2, date(2026, 6, 2)), open_kind="official"),
+        ]
+        stripped = official_only(rows)
+        assert stripped[0].row.listing_open is None and stripped[0].open_kind is None
+        assert stripped[1].row.listing_open == 115.0
 
 
 FEED = {

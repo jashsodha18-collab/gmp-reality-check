@@ -27,6 +27,28 @@ All prices and issue terms come from **NSE official records only**:
 An IPO that did not list on NSE is outside the cohort. BSE prices are never
 substituted, so every price comes from the same exchange.
 
+### Revision 3: 2026-12-18, about 19:00 IST, verified secondary opens
+
+NSE offers no permitted automated download, so a listing-day open may also come
+from a **secondary source that republishes NSE's own open**, under all of these
+conditions:
+
+- The source licenses this use, and states that the value is NSE's listing-day
+  opening price.
+- It is used only where no NSE file is held. An NSE file always wins.
+- The IPO's listing date and issue price in the source equal NSE's official ones.
+- On every IPO where both the source and an NSE file are held, the opens agree to
+  the paisa, with at least 5 such checks. A single disagreement disables the
+  source for every IPO.
+- Each such open is stored with a `secondary:` source tag and its URL, and results
+  are reported with official opens only and with secondary opens included.
+
+The only source used so far is IPO GMP Today's CC BY 4.0 accuracy feed. When this
+revision was written, its opens agreed with NSE's files on 11 of 11 overlapping
+IPOs (7 main-board, 4 SME). Its issue prices matched NSE's for 72 of 72 cohort IPOs.
+Its symbol-verified `performance.json` confirmed all 72 name-to-symbol matches and
+the same 72 opens.
+
 ## Selection rule
 
 - **Universe:** rows of the NSE Past Issues CSV whose security type is *Equity*
@@ -160,17 +182,27 @@ For the evaluation cohort, repeat steps 2 to 7 with `--scope cohort`. Before ste
 `python -m gmp_check.real.gmptoday` writes `data/real/gmp_observations_gmptoday.csv`
 from the licensed feed; rows in your own `gmp_observations.csv` take precedence.
 
-## Expansion status (2026-12-18)
+## Expansion status (2026-12-18, about 19:30 IST)
 
+- **Price access checked:** NSE's terms prohibit automated collection and it offers no
+  permitted automated download for non-members (its Extranet is for trading members;
+  its research data is for accredited institutions; its EOD feed is paid). BSE refuses
+  automated clients. So the 40 missing NSE files were not downloaded; rule revision 3
+  was used instead.
 - **Pilot:** 10 of 10 official issue prices and opens; 7 of 10 reference GMPs
   (2 zero); 0 eligible comparisons, as expected with at most 9 earlier IPOs.
-- **Cohort:** 222 IPOs. The licensed feed gives a reference GMP for 72 of them
-  (main-board listings from 17 Aug to 17 Dec 2026); the other 150 have none from a
-  permitted source.
-- **Prices needed for the evaluation:** only listing dates of IPOs with a reference
-  GMP matter: 43 dates, of which 40 are still to download
-  (`data/real/bhavcopy_dates_needed_cohort.txt`).
-- **Projection:** with those prices, about 36 IPOs would have 10 or more earlier
-  comparables (from GMP and listing order only; not a result).
+- **Cohort:** 222 IPOs; 222 official issue prices; 75 listing-day opens (10 from NSE
+  files, 65 verified secondary); 72 reference GMPs (7 zero); 150 IPOs without a GMP
+  from a permitted source (everything before 17 Aug 2026, plus 3 in the pilot).
+- **Walk-forward, NSE files only:** 0 eligible.
+- **Walk-forward with verified secondary opens:** 36 eligible (the plan projected
+  36). On those same 36 IPOs, mean absolute error was 5.53 pp for GMP alone and
+  6.21 pp for the model; median 2.67 vs 2.78 pp; GMP alone was closer for 22, the
+  model for 12, 2 tied; the actual open fell inside the model's middle-50% range
+  64% of the time. **The model showed no edge over GMP alone on this cohort.**
+  Descriptive only: one cohort, no significance test.
+- **To make every open official,** download the 40 files listed in
+  `data/real/bhavcopy_dates_needed_cohort.txt` and rebuild; NSE's files then replace
+  the secondary opens and any disagreement is reported.
 - **GMP before August 2026** would need a source that licenses it, for example
   written permission from one of the trackers above, or a licensed data provider.
