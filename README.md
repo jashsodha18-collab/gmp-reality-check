@@ -51,4 +51,8 @@ python -m gmp_check.ingest.snapshot --mode demo --csv path/to/latest.csv
 Safe to re-run: duplicate GMP snapshots are skipped and updates never null out
 existing fields. Logs go to `data/logs/snapshot.log` (gitignored).
 
+## Deploying
+
+Streamlit Community Cloud, Demo data only: see [docs/DEPLOY.md](docs/DEPLOY.md).
+
 See [CLAUDE.md](CLAUDE.md) for the formulas, rules and build order.
