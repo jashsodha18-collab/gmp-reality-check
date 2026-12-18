@@ -74,7 +74,8 @@ def read_observations(path: Path) -> tuple[list[GMPObservation], list[RejectedRo
             raise ValueError(f"{path.name}: missing column(s) {missing}")
         for line, row in enumerate(reader, start=2):
             cells = {k: (v or "").strip() for k, v in row.items() if k}
-            if not any(cells.values()):
+            # A row with only a symbol (and maybe notes) is a placeholder still to fill in.
+            if not any(cells[c] for c in REQUIRED_COLUMNS if c != "symbol"):
                 continue
             symbol = cells["symbol"].upper()
             problems = []
