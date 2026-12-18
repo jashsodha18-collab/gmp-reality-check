@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time
 
 import pytest
@@ -86,6 +87,12 @@ def test_seed_snapshots_respect_time():
         assert r.gmp_captured_at < datetime.combine(r.listing_date, LISTING_CUTOFF)
         assert r.gmp_captured_at < datetime.combine(as_of, time(0))
         assert r.subs_captured_at < datetime.combine(as_of, time(0))
+
+
+def test_seed_names_are_obviously_fictional():
+    names = [r.name for r in generate_rows(seed=5)]
+    assert len(set(names)) == len(names)
+    assert all(re.fullmatch(r"Demo [A-Za-z]+ \d{3}", n) for n in names)
 
 
 def test_seed_segments_present():

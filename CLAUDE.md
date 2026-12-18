@@ -49,6 +49,7 @@ distance = sqrt( ((Δg) / 5)^2 + ((Δ log1p(s)) / log1p(5))^2 )
 
 ## Rules (binding on all code and copy)
 - **Never fabricate data.** Missing fields stay `NULL`; the UI shows `N/A`.
+- Fake data (seed, fixtures) uses obviously fictional company names (`Demo <Sector> 042`, `Fixture Alpha Ltd`), never names that could belong to a real company.
 - Language stays **descriptive** ("historically, GMP overstated listing gains by X points"). No buy / sell / avoid / "should you invest" copy anywhere.
 - Every GMP snapshot, subscription record and listing carries `source` and `captured_at` for provenance.
 - Scrapers respect `robots.txt`, rate-limit to **1 request / second**, send an identifiable User-Agent, and cache responses.
